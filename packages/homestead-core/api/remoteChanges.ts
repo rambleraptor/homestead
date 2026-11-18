@@ -158,6 +158,12 @@ export interface RecentRemoteChangesOptions {
   durationMs?: number;
   /** Include the signed-in user's changes from other devices. Defaults to false. */
   includeMine?: boolean;
+  /**
+   * Changes that aren't worth pointing out — housekeeping the server does to a
+   * record after someone wrote it. An ignored change leaves the record's
+   * earlier highlight (the write that prompted it) in place.
+   */
+  ignore?: (change: RemoteChange) => boolean;
 }
 
 /**
@@ -176,7 +182,7 @@ export function useRecentRemoteChanges<T = AnyRecord>(
   resource: ResourceFilter,
   options: RecentRemoteChangesOptions = {},
 ): ReadonlyMap<string, RemoteChange<T>> {
-  const { durationMs = RECENT_CHANGE_MS, includeMine = false } = options;
+  const { durationMs = RECENT_CHANGE_MS, includeMine = false, ignore } = options;
   const [recent, setRecent] = useState<ReadonlyMap<string, RemoteChange<T>>>(() => new Map());
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
@@ -190,6 +196,7 @@ export function useRecentRemoteChanges<T = AnyRecord>(
 
   useResourceEvents<T>(resource, (change) => {
     if (change.byMe && !includeMine) return;
+    if (ignore?.(change as RemoteChange)) return;
     setRecent((prev) => new Map(prev).set(change.id, change));
     const existing = timers.current.get(change.id);
     if (existing) clearTimeout(existing);

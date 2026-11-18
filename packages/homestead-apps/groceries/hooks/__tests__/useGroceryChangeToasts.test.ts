@@ -3,7 +3,7 @@ import type { RemoteChange } from '@rambleraptor/homestead-core/api/remoteChange
 import type { GroceryItem } from '../../types';
 import { describeGroceryChange, summarizeGroceryChanges } from '../useGroceryChangeToasts';
 
-type Row = Pick<GroceryItem, 'name' | 'checked'>;
+type Row = Pick<GroceryItem, 'name' | 'checked' | 'category'>;
 
 function change(overrides: Partial<RemoteChange<Row>>): RemoteChange<Row> {
   return {
@@ -35,6 +35,19 @@ describe('describeGroceryChange', () => {
     ).toBe('Sam unchecked Milk');
     expect(
       describeGroceryChange(change({ record: { ...milk, name: 'Oat milk' }, previous: milk })),
+    ).toBe('Sam updated Oat milk');
+  });
+
+  it('stays quiet when an item is only put in its section', () => {
+    const milk = { name: 'Milk', checked: false };
+    expect(
+      describeGroceryChange(change({ record: { ...milk, category: 'dairy-eggs' }, previous: milk })),
+    ).toBeNull();
+    // A rename that arrives with a section is still a rename.
+    expect(
+      describeGroceryChange(
+        change({ record: { name: 'Oat milk', checked: false, category: 'dairy-eggs' }, previous: milk }),
+      ),
     ).toBe('Sam updated Oat milk');
   });
 

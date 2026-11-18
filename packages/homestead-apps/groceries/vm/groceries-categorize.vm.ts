@@ -1,8 +1,10 @@
 /**
  * Groceries — sorting the list by store section, on the VM tier.
  *
- * `groceries:categorize` puts one multiple-choice question per item to the
- * Gemini Decisions API and saves each answer as the item's `category`. The API
+ * A new item is put in its section as it is added (the `groceries-shelve`
+ * sync) and `groceries:categorize` sorts the whole list: both put one
+ * multiple-choice question per item to the Gemini Decisions API and save each
+ * answer as the item's `category`. The API
  * here is an in-process stand-in that answers from the item's name, so these
  * specs check the round trip — every item asked about, the answers saved, the
  * list redrawn in section order — not the model's judgement.
@@ -17,7 +19,12 @@ const STUB_ORIGIN = 'http://decisions-stub.test';
 const STUB_KEY = 'decisions-stub-key';
 
 /** What the stand-in "knows": a word in the question → the section it picks. */
-const SHELVES: Record<string, string> = { milk: 'dairy-eggs', apples: 'produce', bread: 'bakery' };
+const SHELVES: Record<string, string> = {
+  milk: 'dairy-eggs',
+  apples: 'produce',
+  bread: 'bakery',
+  zucchini: 'produce',
+};
 
 interface StubRequest {
   model: string;
@@ -71,9 +78,13 @@ describe('Groceries — sort by section', () => {
     await h.close();
   });
 
+  /**
+   * Items already on the list, each filed under Other — so adding them asks
+   * nothing (they have a section) and a sort has something to change.
+   */
   const seed = async (...names: string[]) => {
     const groceries = e2eClient(token).collection<GroceryRecord>('groceries');
-    for (const name of names) await groceries.create({ name });
+    for (const name of names) await groceries.create({ name, category: 'other' });
     return groceries;
   };
 
@@ -82,7 +93,7 @@ describe('Groceries — sort by section', () => {
 
     const res = await postCustomMethod(token, '/groceries:categorize', {});
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ sorted: 3, changed: 3 });
+    expect(await res.json()).toMatchObject({ sorted: 3, changed: 2 });
 
     expect(requests).toHaveLength(1);
     expect(requests[0].model).toBe('gemini-decision-1');
@@ -99,8 +110,8 @@ describe('Groceries — sort by section', () => {
   });
 
   test('says what is missing when there is no Gemini key', async () => {
-    delete process.env.GEMINI_API_KEY;
     await seed('Milk');
+    delete process.env.GEMINI_API_KEY;
 
     const res = await postCustomMethod(token, '/groceries:categorize', {});
     expect(res.status).toBe(503);
@@ -108,8 +119,8 @@ describe('Groceries — sort by section', () => {
   });
 
   test("passes on the API's refusal instead of failing silently", async () => {
-    process.env.GEMINI_API_KEY = 'wrong-key';
     await seed('Milk');
+    process.env.GEMINI_API_KEY = 'wrong-key';
 
     const res = await postCustomMethod(token, '/groceries:categorize', {});
     expect(res.status).toBe(424);
@@ -121,8 +132,7 @@ describe('Groceries — sort by section', () => {
     const d = h.driver;
     await d.goto('/groceries');
     await d.expect(d.getByText('Milk')).toBeVisible();
-    // A list nobody has sorted draws no section headings.
-    await d.expect(d.getByTestId('grocery-section-heading')).toHaveCount(0);
+    await d.expect(d.getByTestId('grocery-section-heading')).toHaveCount(1);
 
     await d.getByTestId('groceries-menu-button').click();
     await d.getByTestId('sort-groceries-button').click();
@@ -138,10 +148,53 @@ describe('Groceries — sort by section', () => {
     await d.expect(rows.nth(1)).toContainText('Bread');
     await d.expect(rows.nth(2)).toContainText('Milk');
 
-    // An item added afterwards lands at the top, unsorted, with nothing more to fill in.
+  });
+
+  test('an item is put in its section as it is added, however it is added', async () => {
+    const groceries = e2eClient(token).collection<GroceryRecord>('groceries');
+    const milk = await groceries.create({ name: 'Milk' });
+
+    // One question, about the one item; the answer is saved after the write returns.
+    await expect.poll(async () => (await groceries.record(milk.id).get()).category).toBe('dairy-eggs');
+    expect(requests).toHaveLength(1);
+    expect(Object.keys(requests[0].questions)).toHaveLength(1);
+
+    // Saving the section is not an addition: it asks nothing more.
+    await groceries.record(milk.id).update({ notes: '2%' });
+    expect(requests).toHaveLength(1);
+  });
+
+  test('an item added from the list moves under its section heading', async () => {
+    await seed('Birthday candles');
+    const d = h.driver;
+    await d.goto('/groceries');
+    await d.expect(d.getByText('Birthday candles')).toBeVisible();
+
     await d.getByTestId('quick-add-input').fill('Zucchini');
     await d.getByRole('button', { name: 'Add item' }).click();
+
+    // No reload and nothing more to fill in: the section arrives on the change feed.
+    const headings = d.getByTestId('grocery-section-heading');
+    await d.expect(headings).toHaveCount(2);
+    await d.expect(headings.nth(0)).toHaveText('Produce');
+    await d.expect(headings.nth(1)).toHaveText('Other');
+    const rows = d.getByTestId('grocery-item');
     await d.expect(rows.nth(0)).toContainText('Zucchini');
-    await d.expect(headings).toHaveCount(3);
+    await d.expect(rows.nth(1)).toContainText('Birthday candles');
+  });
+
+  test('without a Gemini key an added item just stays unsorted', async () => {
+    delete process.env.GEMINI_API_KEY;
+    const d = h.driver;
+    await d.goto('/groceries');
+    await d.getByTestId('quick-add-input').fill('Zucchini');
+    await d.getByRole('button', { name: 'Add item' }).click();
+    await d.expect(d.getByTestId('grocery-item')).toHaveCount(1);
+
+    // Sorting says what's missing; nothing was asked along the way.
+    const res = await postCustomMethod(token, '/groceries:categorize', {});
+    expect(res.status).toBe(503);
+    expect(requests).toHaveLength(0);
+    await d.expect(d.getByTestId('grocery-section-heading')).toHaveCount(0);
   });
 });

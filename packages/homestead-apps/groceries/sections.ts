@@ -1,7 +1,8 @@
 /**
  * The sections of a store a grocery item can be shelved in, in the order a
  * shopper usually walks them. An item's section is its `category` (a section
- * id), set by `groceries:categorize`; an item with none hasn't been sorted yet.
+ * id), set as the item is added (`syncs/shelve.ts`) or by `groceries:categorize`;
+ * an item with none hasn't been sorted yet.
  *
  * Shared by the method (the options it puts to the model) and the list (the
  * order and headings it draws), so the two can't drift.
@@ -42,7 +43,8 @@ export function sectionOf(category: string | null | undefined): StoreSection | u
 
 /**
  * Where an item sorts within its store: unsorted items first (a just-added
- * item stays at the top, where it appeared), then the sections in walking order.
+ * item appears at the top, then moves to its section once one is decided),
+ * then the sections in walking order.
  */
 export function sectionRank(category: string | null | undefined): number {
   return (category ? RANK.get(category) : undefined) ?? -1;
