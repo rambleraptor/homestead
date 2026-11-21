@@ -58,6 +58,52 @@ export async function createRecipe(
   });
 }
 
+/** Merge-patch a recipe, as another device or the assistant would. */
+export async function updateRecipe(
+  token: string,
+  id: string,
+  patch: Partial<CreateRecipeInput> & { change_note?: string },
+): Promise<RecipeRecord> {
+  return e2eClient(token).collection<RecipeRecord>('recipes').record(id).update(patch);
+}
+
+export interface RecipeRevisionRecord {
+  id: string;
+  number: number;
+  note?: string | null;
+  author?: string | null;
+  parsed_ingredients: RecipeIngredientInput[];
+  steps?: string[];
+}
+
+/** A recipe's history, oldest first. */
+export async function listRecipeRevisions(
+  token: string,
+  recipeId: string,
+): Promise<RecipeRevisionRecord[]> {
+  return e2eClient(token)
+    .collection('recipes')
+    .record(recipeId)
+    .collection<RecipeRevisionRecord>('revisions')
+    .listAll({ orderBy: 'number' });
+}
+
+/** The cookies the recipe-history specs edit (see the AI stub's `STUB_RECIPE_EDIT`). */
+export const historyCookies: CreateRecipeInput = {
+  title: 'Chocolate Chip Cookies',
+  parsed_ingredients: [
+    { item: 'flour', qty: 2.25, unit: 'cups', raw: '2 1/4 cups flour' },
+    { item: 'sugar', qty: 1, unit: 'cup', raw: '1 cup sugar' },
+    { item: 'butter', qty: 1, unit: 'cup', raw: '1 cup butter' },
+  ],
+  steps: [
+    'Melt the butter.',
+    'Mix in the sugar and flour.',
+    'Chill the dough for 30 minutes.',
+    'Bake at 350F for 12 minutes.',
+  ],
+};
+
 export const testRecipes = [
   {
     title: 'Garlic Pasta',

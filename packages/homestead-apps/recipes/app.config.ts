@@ -8,6 +8,7 @@
 
 import type { AppConfig } from '@rambleraptor/homestead-core/apps/types';
 import { recipesResources } from './resources';
+import { isHistoryChange } from './utils/history';
 
 export const recipesApp: AppConfig = {
   id: 'recipes',
@@ -24,8 +25,25 @@ export const recipesApp: AppConfig = {
         'ids; order does not matter), replacing the whole list. The collection marked ' +
         'auto: "social" is kept by the server for social-post imports; never create ' +
         'another one, delete it, or set "auto" yourself.',
+      "A recipe keeps its history: every edit to its ingredients, steps or times is saved " +
+        'as a revision automatically, so edit the recipe itself when someone changes how ' +
+        'they make it, and set "change_note" on that edit to a short note of what changed ' +
+        'and why ("Less sugar, it was too sweet"). Never make a copy of a recipe to record a change.',
     ],
   },
+  // Every edit to what a recipe says to cook is saved as a revision under it,
+  // however the edit was made — the form, the edit box, the assistant, the API.
+  syncs: [
+    {
+      id: 'recipes-history',
+      resource: 'recipe',
+      title: 'Save recipe history',
+      on: ['create', 'update'],
+      // Edits to the title, photo or tags aren't history: skip them early.
+      when: isHistoryChange,
+      load: () => import('./syncs/record-revision'),
+    },
+  ],
   // Seed the new "From social" cookbook from recipes already imported from
   // social posts (recognised by their source URL). One-shot and idempotent.
   migrations: [

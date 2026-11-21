@@ -1,7 +1,8 @@
-import type { ResourceDefinition } from '@rambleraptor/homestead-core/resources/types';
+import type { FieldDef, ResourceDefinition } from '@rambleraptor/homestead-core/resources/types';
 
 export const RECIPES = 'recipes' as const;
 export const RECIPE_LOGS = 'logs' as const;
+export const RECIPE_REVISIONS = 'revisions' as const;
 export const COOKBOOKS = 'cookbooks' as const;
 
 /**
@@ -10,6 +11,73 @@ export const COOKBOOKS = 'cookbooks' as const;
  * appended to on every later one; the SPA hides delete for it.
  */
 export const SOCIAL_COOKBOOK = 'social' as const;
+
+/**
+ * What a recipe says to cook: the fields its history snapshots. The recipe
+ * holds the current version; each `recipe-revision` holds these as they were.
+ */
+const recipeBodyFields = {
+  parsed_ingredients: {
+    type: 'array',
+    description:
+      'Structured ingredient list separated from quantities for scaling.',
+    items: {
+      type: 'object',
+      properties: {
+        item: {
+          type: 'string',
+          description: 'Normalized ingredient name.',
+        },
+        qty: {
+          type: 'number',
+          description: 'Numerical quantity (decimal for fractions).',
+        },
+        unit: {
+          type: 'string',
+          description:
+            'Standardized unit (cup, tsp, g, whole, ...).',
+        },
+        notes: {
+          type: 'string',
+          description:
+            'Substitutions or other context (e.g. "or 8 thighs, 4 breasts", "to taste").',
+        },
+        raw: {
+          type: 'string',
+          description: 'Original unparsed ingredient string.',
+        },
+        group: {
+          type: 'string',
+          description:
+            'Section heading the ingredient is listed under (e.g. "For the sauce"). Omit for recipes without sections.',
+        },
+      },
+    },
+  },
+  method: {
+    type: 'string',
+    description:
+      'Free-form notes, nutrition, or other context (Markdown).',
+  },
+  steps: {
+    type: 'array',
+    items: { type: 'string' },
+    description:
+      'Ordered cooking steps. Rendered as a numbered list.',
+  },
+  prep_time: {
+    type: 'string',
+    description: "Human-readable prep time (e.g. '10 mins').",
+  },
+  cook_time: {
+    type: 'string',
+    description: "Human-readable cook time (e.g. '25 mins').",
+  },
+  servings: {
+    type: 'string',
+    description: "Human-readable yield / servings (e.g. '8 bundles').",
+  },
+} satisfies Record<string, FieldDef>;
 
 export const recipesResources: ResourceDefinition[] = [
   {
@@ -65,6 +133,33 @@ export const recipesResources: ResourceDefinition[] = [
         },
       ],
     },
+    customMethods: {
+      'propose-edit': {
+        target: 'item',
+        modelTools: { chat: false, mcp: false },
+        description:
+          'Turn a description of how someone cooked this recipe differently ' +
+          '("browned the butter, 3/4 cup sugar") into a proposed edit of its ' +
+          'ingredients, steps and times, plus a short change note. Saves nothing.',
+        request: {
+          type: 'object',
+          properties: {
+            text: { type: 'string', minLength: 1, maxLength: 2000 },
+          },
+          required: ['text'],
+        },
+        response: {
+          type: 'object',
+          properties: {
+            recipe: { type: 'object', description: 'The proposed ingredients, steps, method, times and servings.' },
+            note: { type: 'string' },
+            problem: { type: ['string', 'null'] },
+          },
+          required: ['recipe', 'note'],
+        },
+        load: () => import('./methods/propose-edit'),
+      },
+    },
     fields: {
       title: {
         type: 'string',
@@ -76,66 +171,14 @@ export const recipesResources: ResourceDefinition[] = [
         description:
           "URI or physical reference (e.g. 'https://...' or 'Book: Food Lab pg 124').",
       },
-      parsed_ingredients: {
-        type: 'array',
-        description:
-          'Structured ingredient list separated from quantities for scaling.',
-        required: true,
-        items: {
-          type: 'object',
-          properties: {
-            item: {
-              type: 'string',
-              description: 'Normalized ingredient name.',
-            },
-            qty: {
-              type: 'number',
-              description: 'Numerical quantity (decimal for fractions).',
-            },
-            unit: {
-              type: 'string',
-              description:
-                'Standardized unit (cup, tsp, g, whole, ...).',
-            },
-            notes: {
-              type: 'string',
-              description:
-                'Substitutions or other context (e.g. "or 8 thighs, 4 breasts", "to taste").',
-            },
-            raw: {
-              type: 'string',
-              description: 'Original unparsed ingredient string.',
-            },
-            group: {
-              type: 'string',
-              description:
-                'Section heading the ingredient is listed under (e.g. "For the sauce"). Omit for recipes without sections.',
-            },
-          },
-        },
-      },
-      method: {
+      ...recipeBodyFields,
+      parsed_ingredients: { ...recipeBodyFields.parsed_ingredients, required: true },
+      change_note: {
         type: 'string',
         description:
-          'Free-form notes, nutrition, or other context (Markdown).',
-      },
-      steps: {
-        type: 'array',
-        items: { type: 'string' },
-        description:
-          'Ordered cooking steps. Rendered as a numbered list.',
-      },
-      prep_time: {
-        type: 'string',
-        description: "Human-readable prep time (e.g. '10 mins').",
-      },
-      cook_time: {
-        type: 'string',
-        description: "Human-readable cook time (e.g. '25 mins').",
-      },
-      servings: {
-        type: 'string',
-        description: "Human-readable yield / servings (e.g. '8 bundles').",
+          'A short note on what this edit changes and why ("Less sugar, it was too sweet"). ' +
+          "Set it alongside an edit to the ingredients or steps; it's recorded in the " +
+          "recipe's history with that edit and then cleared.",
       },
       tags: {
         type: 'array',
@@ -214,6 +257,37 @@ export const recipesResources: ResourceDefinition[] = [
       deviated: { type: 'boolean' },
       deviation_notes: { type: 'string' },
       created_by: { type: 'string', reference: { resource: 'user' } },
+    },
+  },
+  {
+    singular: 'recipe-revision',
+    plural: RECIPE_REVISIONS,
+    description:
+      "One saved version in a recipe's history: what the recipe said to cook " +
+      'after an edit (revision 1 is the original). Recorded automatically ' +
+      'whenever the recipe is edited; never written by hand.',
+    parents: ['recipe'],
+    // Written only by the recipe-history sync, with ids it derives itself.
+    user_settable_create: true,
+    // History is shown on the recipe page; the assistant edits the recipe and
+    // its history follows.
+    modelTools: { chat: false, mcp: false },
+    fields: {
+      number: {
+        type: 'integer',
+        required: true,
+        description: 'Position in the history, from 1 (the original).',
+      },
+      ...recipeBodyFields,
+      note: {
+        type: 'string',
+        description: 'What this edit changed and why, as the editor described it.',
+      },
+      author: {
+        type: 'string',
+        reference: { resource: 'user' },
+        description: 'Who made the edit (users/{id}); unset for the original.',
+      },
     },
   },
 ];
