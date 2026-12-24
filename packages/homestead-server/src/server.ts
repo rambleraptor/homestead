@@ -47,27 +47,30 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
   }
 
   // Apply app-declared schemas, policies, and migrations into `myhomestead`,
-  // then start the push-sync Pull Worker and inbound pull scheduler.
+  // then start the push-sync Pull Worker, inbound pull scheduler, and crons.
+  let cron: { stop: () => void } | null = null;
+  let stopped = false;
   void (async () => {
     const { syncSchema } = await import('./schema-sync');
     try {
       await syncSchema(backend, registry, permissions, engineBase);
     } finally {
-      await app.syncWorker.start?.();
-      await app.syncPulls.start();
+      if (!stopped) {
+        await app.syncWorker.start?.();
+        await app.syncPulls.start();
+        const { startCronScheduler } = await import('./cron');
+        const registryMod = await import('./app-registry');
+        const { operationStore } = await import(
+          '@rambleraptor/homestead-core/server/operations'
+        );
+        cron = startCronScheduler(
+          backend,
+          registryMod.getAllCronHooks(),
+          operationStore,
+        );
+      }
     }
   })();
-
-  const { startCronScheduler } = await import('./cron');
-  const registryMod = await import('./app-registry');
-  const { operationStore } = await import(
-    '@rambleraptor/homestead-core/server/operations'
-  );
-  const cron = startCronScheduler(
-    backend,
-    registryMod.getAllCronHooks(),
-    operationStore,
-  );
 
   log.info('listening', {
     port: opts.publicPort,
@@ -84,7 +87,8 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
     publicPort: opts.publicPort,
     backend,
     stop: async () => {
-      cron.stop();
+      stopped = true;
+      cron?.stop();
       await stopPublic();
       await app.close();
     },

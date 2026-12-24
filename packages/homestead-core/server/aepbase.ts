@@ -21,6 +21,15 @@
 export const AEPBASE_URL =
   process.env.AEPBASE_URL || 'http://127.0.0.1:3000/api/aep';
 
+/**
+ * Current engine base URL, read dynamically from `process.env.AEPBASE_URL` so
+ * callers that import this module before `createApp()` sets the port still hit
+ * the live loopback listener.
+ */
+export function getAepbaseUrl(): string {
+  return process.env.AEPBASE_URL || AEPBASE_URL;
+}
+
 export interface AuthedUser {
   id: string;
   path: string;
@@ -91,5 +100,5 @@ export async function aepbaseFetch(
       : 'application/json';
     payload = JSON.stringify(body);
   }
-  return fetch(`${AEPBASE_URL}${path}`, { method, headers, body: payload });
+  return fetch(`${getAepbaseUrl()}${path}`, { method, headers, body: payload });
 }

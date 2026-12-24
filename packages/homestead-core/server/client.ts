@@ -17,7 +17,7 @@ import {
   type HomesteadClient,
   type RecordRef,
 } from '@rambleraptor/homestead-client';
-import { AEPBASE_URL } from './aepbase';
+import { getAepbaseUrl } from './aepbase';
 
 /** Options for {@link serverClient}. */
 export interface ServerClientOptions {
@@ -31,7 +31,7 @@ export interface ServerClientOptions {
 }
 
 /**
- * A {@link HomesteadClient} bound to the engine at {@link AEPBASE_URL}, acting as
+ * A {@link HomesteadClient} bound to the engine at {@link getAepbaseUrl}, acting as
  * the holder of `token`. Pass `userId` when the caller invokes AEP-136 custom
  * methods that need the gateway's `X-User-Id` header (plain CRUD never does).
  */
@@ -41,7 +41,7 @@ export function serverClient(
   options: ServerClientOptions = {},
 ): HomesteadClient {
   return createHomesteadClient({
-    baseUrl: AEPBASE_URL,
+    baseUrl: getAepbaseUrl(),
     auth: bearerToken(token, userId),
     origin: options.origin,
   });

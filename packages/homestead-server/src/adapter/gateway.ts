@@ -843,6 +843,12 @@ export class MyHomesteadAdapter {
       const singular = pathname.slice('/aep-resource-definitions/'.length);
       const reg = this.registry.getBySingular(singular);
       if (!reg) return errorJson(404, `resource definition "${singular}" not found`);
+      const typeCheck = await this.backend.rawFetch(
+        `/v1/types/${encodeURIComponent(reg.backendCollectionKey)}`,
+      );
+      if (!typeCheck.ok) {
+        return errorJson(404, `resource definition "${singular}" not synced yet`);
+      }
       return Response.json(formatDefinition(reg));
     }
     // Schema sync is driven directly by `syncSchemasToMyHomestead()`.

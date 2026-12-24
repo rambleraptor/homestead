@@ -53,6 +53,8 @@ interface Session {
   onConversation?: (id: string) => void;
   /** Set by the mounted page: what to refresh when a turn ends. */
   queryClient?: QueryClient;
+  /** True while answering a waiting approval (between addToolApprovalResponse and sendMessage). */
+  answering?: boolean;
   /**
    * Whether a page is showing the conversation. A turn that finishes with
    * nobody watching says what it changed in toasts instead.
@@ -198,7 +200,7 @@ export function useConversation(conversationId: string | null, options: UseConve
   const awaitingStore = !!session.settling && (!settled || settled.status === 'streaming');
 
   useEffect(() => {
-    if (!stored || localBusy || awaitingStore) return;
+    if (!stored || localBusy || awaitingStore || session.answering) return;
     session.settling = undefined;
     setMessages(stored.map(toUiMessage));
   }, [session, stored, localBusy, awaitingStore, setMessages]);
@@ -266,8 +268,13 @@ export function useConversation(conversationId: string | null, options: UseConve
       if (isBusy(session.chat) || remoteRunning) {
         throw new Error('wait for the current reply to finish');
       }
-      await addToolApprovalResponse({ id: approvalId, approved });
-      await sendMessage();
+      session.answering = true;
+      try {
+        await addToolApprovalResponse({ id: approvalId, approved });
+        await sendMessage();
+      } finally {
+        session.answering = false;
+      }
       if (session.chat.status === 'error') throw session.chat.error;
     },
     [session, addToolApprovalResponse, sendMessage, remoteRunning],
