@@ -210,6 +210,11 @@ export type ReasoningContentProps = ComponentProps<typeof CollapsibleContent> & 
   children: string;
 };
 
+const reasoningComponents = {
+  // Never fetch external images from model reasoning (blocks prompt-injection exfil).
+  img: ({ alt }: { alt?: string }) => (alt ? <span>{alt}</span> : null),
+};
+
 export const ReasoningContent = memo(({ className, children, ...props }: ReasoningContentProps) => (
   <CollapsibleContent
     className={cn(
@@ -221,7 +226,7 @@ export const ReasoningContent = memo(({ className, children, ...props }: Reasoni
     )}
     {...props}
   >
-    <Streamdown>{children}</Streamdown>
+    <Streamdown components={reasoningComponents}>{children}</Streamdown>
   </CollapsibleContent>
 ));
 

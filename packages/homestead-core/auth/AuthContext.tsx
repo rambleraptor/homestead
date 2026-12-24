@@ -330,19 +330,32 @@ export function AuthProvider({ children }: AuthProviderProps) {
     [state.user, activeViewAs],
   );
 
-  const value: AuthContextValue = {
-    ...state,
-    // `user` is the effective identity the app renders as (target during a
-    // preview); `realUser` is always the person actually signed in.
-    user: effectiveUser,
-    realUser: state.user,
-    viewAs: activeViewAs,
-    startViewAs,
-    stopViewAs,
-    login,
-    completeOAuthLogin,
-    logout,
-    refreshUser,
-  };
+  const value: AuthContextValue = useMemo(
+    () => ({
+      ...state,
+      // `user` is the effective identity the app renders as (target during a
+      // preview); `realUser` is always the person actually signed in.
+      user: effectiveUser,
+      realUser: state.user,
+      viewAs: activeViewAs,
+      startViewAs,
+      stopViewAs,
+      login,
+      completeOAuthLogin,
+      logout,
+      refreshUser,
+    }),
+    [
+      state,
+      effectiveUser,
+      activeViewAs,
+      startViewAs,
+      stopViewAs,
+      login,
+      completeOAuthLogin,
+      logout,
+      refreshUser,
+    ],
+  );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

@@ -540,28 +540,40 @@ export async function handleTurn(
     await finish({ status: 'error', error: `could not resolve access: ${String(err)}` });
     return problem(500, 'could not resolve what this account can reach');
   }
-  const { toolSet: homesteadTools, hasDocSearch } = buildChatToolSet(reachable.defs, auth.token, {
-    attachments: attachmentSource(history, readAttachment),
-    write: reachable.writable,
-  });
-  // The outside services shared with this person, through the broker.
-  const conversationPath = `${CONVERSATIONS}/${conversationId}`;
-  const mcp = await buildMcpToolSet({ token: auth.token, userId: auth.user.id, conversation: conversationPath });
-  const toolSet = { ...homesteadTools, ...mcp.toolSet };
-  for (const part of declined) {
-    const entry = mcp.entries.get(part.type.slice('tool-'.length));
-    if (entry) {
-      await recordDeniedMcpCall(entry, part.input, { userId: auth.user.id }, conversationPath, part.approval?.reason);
+  let hasDocSearch: boolean;
+  let toolSet: Record<string, unknown>;
+  let mcp: Awaited<ReturnType<typeof buildMcpToolSet>>;
+  let offered: Set<string>;
+  let household: ReturnType<typeof householdFor>;
+  let speakerContext: Awaited<ReturnType<typeof appContext>>;
+  try {
+    const built = buildChatToolSet(reachable.defs, auth.token, {
+      attachments: attachmentSource(history, readAttachment),
+      write: reachable.writable,
+    });
+    hasDocSearch = built.hasDocSearch;
+    // The outside services shared with this person, through the broker.
+    const conversationPath = `${CONVERSATIONS}/${conversationId}`;
+    mcp = await buildMcpToolSet({ token: auth.token, userId: auth.user.id, conversation: conversationPath });
+    toolSet = { ...built.toolSet, ...mcp.toolSet };
+    for (const part of declined) {
+      const entry = mcp.entries.get(part.type.slice('tool-'.length));
+      if (entry) {
+        await recordDeniedMcpCall(entry, part.input, { userId: auth.user.id }, conversationPath, part.approval?.reason);
+      }
     }
+    // What the apps know about the speaker. Bounded: a slow app is left out.
+    offered = new Set(reachable.defs.map((d) => d.singular));
+    household = householdFor(auth.user.id);
+    speakerContext = await appContext(getAllApps(), offered, {
+      token: auth.token,
+      userId: auth.user.id,
+      household,
+    });
+  } catch (err) {
+    await finish({ status: 'error', error: `could not prepare chat turn: ${String(err)}` });
+    return problem(500, 'could not prepare chat turn');
   }
-  // What the apps know about the speaker. Bounded: a slow app is left out.
-  const offered = new Set(reachable.defs.map((d) => d.singular));
-  const household = householdFor(auth.user.id);
-  const speakerContext = await appContext(getAllApps(), offered, {
-    token: auth.token,
-    userId: auth.user.id,
-    household,
-  });
   const parts: UIMessage['parts'] = resumed ? [...resumed] : [];
   // The reply text of the step in flight. Steps are stored when they end, so
   // without this a stopped turn would lose the words the reader already saw.

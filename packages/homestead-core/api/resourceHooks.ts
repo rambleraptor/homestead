@@ -237,7 +237,10 @@ export function useFileFieldUrl(
       .then((blob) => {
         if (cancelled) return;
         // `slice` with a content type is the cheap way to re-label the bytes.
-        const typed = type && blob.type !== type ? blob.slice(0, blob.size, type) : blob;
+        // Only apply a caller-supplied media type when it is in the confirmed safe set
+        // (matching `useFileUrl`) so unverified text/html or image/svg+xml cannot execute script.
+        const safeType = type && (isConfirmedMediaType(type) || type === 'text/plain') ? type : undefined;
+        const typed = safeType && blob.type !== safeType ? blob.slice(0, blob.size, safeType) : blob;
         createdUrl = URL.createObjectURL(typed);
         setUrl(createdUrl);
       })

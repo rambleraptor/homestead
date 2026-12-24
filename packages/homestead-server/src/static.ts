@@ -6,8 +6,8 @@
  */
 
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { extname, join, normalize, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
@@ -90,13 +90,23 @@ export function diskSpaAssets(dir: string = DEFAULT_DIST): SpaAssets {
   // re-read + re-hash on every request; a `vite build --watch` rewrite bumps
   // the mtime and invalidates it.
   let cached: { mtimeMs: number; hash: string } | null = null;
+  const realDir = existsSync(dir) ? realpathSync(dir) : dir;
+  const realDirPrefix = realDir.endsWith(sep) ? realDir : realDir + sep;
   return {
     index: () => asset(indexPath),
     file: (rel) => {
       const safe = normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
       if (!safe || safe === '.') return null;
       const p = join(dir, safe);
-      return p.startsWith(dir) && isFile(p) ? asset(p) : null;
+      if (!p.startsWith(dir.endsWith(sep) ? dir : dir + sep)) return null;
+      if (!isFile(p)) return null;
+      try {
+        const real = realpathSync(p);
+        if (!real.startsWith(realDirPrefix)) return null;
+      } catch {
+        return null;
+      }
+      return asset(p);
     },
     version: () => {
       try {
@@ -137,7 +147,14 @@ export function serveStatic(
     const html = readFileSync(index.path, 'utf8');
     const rewritten = rewriteIndex(html, path);
     if (rewritten !== html) {
-      return new Response(rewritten, { headers: { 'content-type': index.contentType } });
+      return new Response(rewritten, {
+        headers: {
+          'content-type': index.contentType,
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+          'referrer-policy': 'strict-origin-when-cross-origin',
+        },
+      });
     }
   }
   return assetResponse(index);
@@ -148,6 +165,9 @@ function assetResponse(a: SpaAsset): Response {
     headers: {
       'content-type': a.contentType,
       'content-length': String(a.size),
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'strict-origin-when-cross-origin',
     },
   });
 }

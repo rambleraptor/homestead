@@ -56,9 +56,16 @@ export function browserSession(
       ? globalThis.localStorage
       : memoryStorage());
 
-  let token = storage.getItem(tokenKey) ?? '';
+  const safeGet = (k: string): string | null => {
+    try {
+      return storage.getItem(k);
+    } catch {
+      return null;
+    }
+  };
+  let token = safeGet(tokenKey) ?? '';
   let user: HomesteadUser | null = null;
-  const rawUser = storage.getItem(userKey);
+  const rawUser = safeGet(userKey);
   if (rawUser) {
     try {
       user = JSON.parse(rawUser) as HomesteadUser;
@@ -75,10 +82,14 @@ export function browserSession(
   const persist = (t: string, u: HomesteadUser | null): void => {
     token = t;
     user = u;
-    if (t) storage.setItem(tokenKey, t);
-    else storage.removeItem(tokenKey);
-    if (u) storage.setItem(userKey, JSON.stringify(u));
-    else storage.removeItem(userKey);
+    try {
+      if (t) storage.setItem(tokenKey, t);
+      else storage.removeItem(tokenKey);
+      if (u) storage.setItem(userKey, JSON.stringify(u));
+      else storage.removeItem(userKey);
+    } catch {
+      // Storage blocked or quota exceeded — keep session in memory.
+    }
     emit();
   };
 

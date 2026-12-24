@@ -194,6 +194,9 @@ function credentialProvider({ credential, redirectUri, mode, pending }: Provider
       if (mode.kind === 'use') {
         throw new OAuthConnectionError('its sign-in has expired or was revoked — reconnect it');
       }
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+        throw new OAuthConnectionError(`refusing non-HTTP authorization URL scheme: ${url.protocol}`);
+      }
       mode.capture(url);
     },
     saveCodeVerifier(verifier: string) {

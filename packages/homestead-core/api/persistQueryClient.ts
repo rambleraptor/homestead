@@ -181,7 +181,17 @@ export function createOfflinePersister(options: OfflinePersisterOptions = {}): O
     },
     restoreClient: async () => {
       const raw = await store.get(PERSISTER_STORAGE_KEY);
-      const persisted = raw ? (JSON.parse(raw) as PersistedClient) : await migrateLegacy();
+      let persisted: PersistedClient | undefined;
+      if (raw) {
+        try {
+          persisted = JSON.parse(raw) as PersistedClient;
+        } catch {
+          await store.delete(PERSISTER_STORAGE_KEY).catch(() => undefined);
+          persisted = undefined;
+        }
+      } else {
+        persisted = await migrateLegacy();
+      }
       return persisted
         ? salvageQueuedWrites(persisted, {
             buster: PERSIST_BUSTER,

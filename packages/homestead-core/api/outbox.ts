@@ -393,8 +393,12 @@ export class Outbox {
     return this.loaded;
   }
 
+  /** Incremented by `clear()` so an in-flight request from a prior user is never replayed. */
+  private clearGeneration = 0;
+
   /** Forget every queued write (a different person is signing in). */
   async clear(): Promise<void> {
+    this.clearGeneration++;
     const dropped = this.queue.filter((r) => r.request_id !== this.inFlight);
     this.queue = this.queue.filter((r) => r.request_id === this.inFlight);
     for (const r of dropped) this.settle(r, { ok: true });
@@ -419,11 +423,21 @@ export class Outbox {
           return;
         }
         const request = this.queue[0]!;
+        const gen = this.clearGeneration;
         this.inFlight = request.request_id;
         let result: { ok: true; record?: Record<string, unknown> } | { ok: false; error: unknown };
         try {
           result = { ok: true, record: await this.transport.send(request) };
         } catch (error) {
+          if (this.clearGeneration !== gen) {
+            // `clear()` ran while this request was in flight (user logged out / switched):
+            // drop it so it is never replayed under the next user's token.
+            this.inFlight = null;
+            if (this.queue[0]?.request_id === request.request_id) this.queue.shift();
+            this.settle(request, { ok: true });
+            this.changed();
+            continue;
+          }
           if (isNetworkError(error)) {
             // Never reached the server: keep it, and wait for the way back.
             this.inFlight = null;
@@ -434,6 +448,12 @@ export class Outbox {
           result = { ok: false, error };
         }
         this.inFlight = null;
+        if (this.clearGeneration !== gen) {
+          if (this.queue[0]?.request_id === request.request_id) this.queue.shift();
+          this.settle(request, { ok: true });
+          this.changed();
+          continue;
+        }
         this.queue.shift();
         if (!result.ok && request.method === 'create') {
           // Nothing under a name that was never created can succeed.
@@ -618,9 +638,10 @@ export class Outbox {
     if (!this.store) return;
     const store = this.store;
     const secrets = this.secretFields();
-    const snapshot = JSON.stringify(this.queue.filter((r) => !containsSecretValue(r.body, secrets)));
+    const isEmpty = this.queue.length === 0;
+    const snapshot = isEmpty ? '' : JSON.stringify(this.queue.filter((r) => !containsSecretValue(r.body, secrets)));
     this.saving = this.saving
-      .then(() => (this.queue.length === 0 ? store.delete(OUTBOX_STORAGE_KEY) : store.set(OUTBOX_STORAGE_KEY, snapshot)))
+      .then(() => (isEmpty ? store.delete(OUTBOX_STORAGE_KEY) : store.set(OUTBOX_STORAGE_KEY, snapshot)))
       .catch((err) => {
         logger.warn('Could not save the queued writes on this device', {
           error: err instanceof Error ? err.message : String(err),

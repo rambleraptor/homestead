@@ -79,22 +79,32 @@ export async function withMcpServer<T>(
   timeoutMs = STEP_TIMEOUT_MS,
 ): Promise<T> {
   await assertMcpUrl(server.url);
-  const { headers, authProvider } = await authFor(server);
-  const client = await bounded(
-    createMCPClient({
-      clientName: 'homestead',
-      transport: {
-        type: 'http',
-        url: server.url,
-        headers,
-        authProvider,
-        fetch: mcpFetch(),
-        redirect: 'error',
-      },
-    }),
-    'connecting',
-    timeoutMs,
-  );
+  const { headers, authProvider } = await bounded(authFor(server), 'authenticating', timeoutMs);
+  let timedOut = false;
+  const clientPromise = createMCPClient({
+    clientName: 'homestead',
+    transport: {
+      type: 'http',
+      url: server.url,
+      headers,
+      authProvider,
+      fetch: mcpFetch(),
+      redirect: 'error',
+    },
+  });
+  let client: MCPClient;
+  try {
+    client = await bounded(clientPromise, 'connecting', timeoutMs);
+  } catch (err) {
+    timedOut = true;
+    // If createMCPClient resolves after the timeout, close it so sockets don't leak.
+    void clientPromise.then((late) => late.close().catch(() => undefined)).catch(() => undefined);
+    throw err;
+  }
+  if (timedOut) {
+    await client.close().catch(() => undefined);
+    throw new McpConnectionError('connecting timed out');
+  }
   try {
     return await bounded(use(client), 'waiting for the server', timeoutMs);
   } finally {

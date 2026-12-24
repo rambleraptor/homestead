@@ -15,6 +15,7 @@ import type { MyHomesteadBackend } from '../backend/process';
 export const EVENT_STREAM_VERSION = 1;
 export const HEARTBEAT_MS = 25_000;
 const MAX_RESOURCE_FILTERS = 100;
+const MAX_SSE_GLOBAL = 200;
 
 export interface FeedEvent {
   id: string;
@@ -86,6 +87,9 @@ export function makeEventsRoute(
     const token = bearerToken(c.req.raw);
     if (!token) {
       return c.json({ error: { code: 401, message: 'missing or invalid bearer token' } }, 401);
+    }
+    if (active.size >= MAX_SSE_GLOBAL) {
+      return c.json({ error: { code: 429, message: 'too many active event streams' } }, 429);
     }
 
     const resources = resourceFilter(c.req.query('resources'));

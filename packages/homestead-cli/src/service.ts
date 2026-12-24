@@ -119,6 +119,26 @@ export async function installServices(opts: InstallServiceOptions): Promise<numb
     envFile,
   };
 
+  if (!/^[a-zA-Z0-9@._-]+$/.test(opts.serviceName)) {
+    console.error(`invalid service name: ${opts.serviceName}`);
+    return 1;
+  }
+  if (!/^[a-zA-Z0-9._-]+$/.test(params.user)) {
+    console.error(`invalid service user: ${params.user}`);
+    return 1;
+  }
+  for (const [label, val] of [
+    ['projectDir', params.projectDir],
+    ['dataDir', params.dataDir],
+    ['cacheDir', params.cacheDir],
+    ['envFile', params.envFile],
+  ] as const) {
+    if (val && /[\r\n\0]/.test(val)) {
+      console.error(`invalid ${label}: must not contain newlines or null bytes`);
+      return 1;
+    }
+  }
+
   const path = join(UNIT_DIR, `${opts.serviceName}.service`);
   writeFileSync(path, renderMainService(params), { mode: 0o644 });
   log(`wrote ${path}`);
@@ -158,7 +178,7 @@ function ensureOwnedDir(path: string, user: string): void {
   mkdirSync(path, { recursive: true });
   // Non-recursive: the dir is freshly empty, and `user:` resolves the group to
   // the user's login group. Best-effort — warn rather than abort the install.
-  const res = run(['chown', `${user}:`, path]);
+  const res = run(['chown', '--', `${user}:`, path]);
   if (res.code !== 0) {
     console.error(`[homestead] warning: could not chown ${path} to ${user}: ${res.err}`);
   }

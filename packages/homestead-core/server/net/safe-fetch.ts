@@ -121,27 +121,54 @@ function isPublicIPv4(ip: string): boolean {
   return true;
 }
 
+function parseIPv6Groups(raw: string): number[] | null {
+  const addr = raw.toLowerCase().split('%')[0];
+  let work = addr;
+  const dotIdx = work.lastIndexOf(':');
+  if (dotIdx !== -1 && work.slice(dotIdx + 1).includes('.')) {
+    const v4 = work.slice(dotIdx + 1).split('.').map(Number);
+    if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    work = `${work.slice(0, dotIdx)}:${hi}:${lo}`;
+  }
+  const halves = work.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
+  const parts = [...left, ...Array<string>(missing).fill('0'), ...right];
+  const groups = parts.map((p) => (/^[0-9a-f]{1,4}$/.test(p) ? parseInt(p, 16) : -1));
+  return groups.some((g) => g < 0) ? null : groups;
+}
+
+function groupsToIPv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 function isPublicIPv6(ip: string): boolean {
-  const addr = ip.toLowerCase().split('%')[0]; // drop any zone index
+  const g = parseIPv6Groups(ip);
+  if (!g) return false;
 
-  if (addr === '::' || addr === '::1') return false; // unspecified / loopback
+  const allZeroPrefix = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
+  if (allZeroPrefix && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return false;
 
-  // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible forms defer to the v4 rules,
-  // otherwise ::ffff:127.0.0.1 would sail through as "some IPv6 address".
-  const mapped = addr.match(/^::(?:ffff:(?:0{1,4}:)?)?(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return isPublicIPv4(mapped[1]);
+  // IPv4-mapped (::ffff:0:0/96), IPv4-translated, and IPv4-compatible forms
+  if (allZeroPrefix && g[5] === 0xffff) return isPublicIPv4(groupsToIPv4(g[6], g[7]));
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) {
+    return isPublicIPv4(groupsToIPv4(g[6], g[7]));
+  }
+  if (allZeroPrefix && g[5] === 0) return isPublicIPv4(groupsToIPv4(g[6], g[7]));
 
   // NAT64 well-known prefix 64:ff9b::/96 wraps a v4 address in its low 32 bits.
-  if (addr.startsWith('64:ff9b:')) return false;
+  if (g[0] === 0x0064 && g[1] === 0xff9b) return false;
 
-  const head = addr.split(':')[0];
-  const group = parseInt(head || '0', 16);
-
-  if ((group & 0xfe00) === 0xfc00) return false; // fc00::/7 unique-local
-  if ((group & 0xffc0) === 0xfe80) return false; // fe80::/10 link-local
-  if (group === 0xff00 || (group & 0xff00) === 0xff00) return false; // ff00::/8 multicast
-  if (addr.startsWith('2001:db8:')) return false; // documentation
-  if (addr.startsWith('2002:')) return false; // 6to4
+  if ((g[0] & 0xfe00) === 0xfc00) return false; // fc00::/7 unique-local
+  if ((g[0] & 0xffc0) === 0xfe80) return false; // fe80::/10 link-local
+  if ((g[0] & 0xff00) === 0xff00) return false; // ff00::/8 multicast
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return false; // documentation
+  if (g[0] === 0x2002) return false; // 6to4
 
   return true;
 }
@@ -153,10 +180,11 @@ function isPublicIPv6(ip: string): boolean {
  * a private address must not be usable to reach the private one.
  */
 async function assertHostIsPublic(hostname: string): Promise<void> {
-  // A literal in the URL needs no resolution — check it directly.
-  if (isIP(hostname)) {
-    if (!isPublicAddress(hostname)) {
-      throw new UnsafeUrlError(`Refusing to fetch a non-public address (${hostname})`);
+  // A literal in the URL needs no resolution — check it directly (strip IPv6 brackets).
+  const literal = hostname.replace(/^\[|\]$/g, '');
+  if (isIP(literal)) {
+    if (!isPublicAddress(literal)) {
+      throw new UnsafeUrlError(`Refusing to fetch a non-public address (${literal})`);
     }
     return;
   }

@@ -32,7 +32,10 @@ export function useBuildReload(): void {
       }
     };
     void check();
-    const timer = setInterval(() => void check(), POLL_INTERVAL_MS);
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void check();
+    }, POLL_INTERVAL_MS);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') void check();
     };
