@@ -1,24 +1,27 @@
 /**
  * First-visit setup: GET reports whether the instance still needs its admin
- * account; POST claims it (one-shot) by setting the pending superuser's email
- * and password. The SPA's login page renders a "create your admin account"
- * form while needsSetup is true.
+ * account; POST claims it (one-shot) by creating the first household admin user
+ * in `myhomestead/homestead`.
  */
 
 import { Hono } from 'hono';
-import type { Database } from '../engine/sqlite';
+import type { AdapterPermissions } from '../adapter/permissions';
+import type { MyHomesteadBackend } from '../backend/process';
 import { AlreadyClaimedError, claimSetup, needsSetup } from '../bootstrap';
-import { validatePassword } from '../engine/password';
+import { validatePassword } from '../security/password';
 
 const MAX_DISPLAY_NAME_LENGTH = 100;
 
-export function makeSetupRoute(db: Database): Hono {
+export function makeSetupRoute(
+  backend: MyHomesteadBackend,
+  permissions: AdapterPermissions,
+): Hono {
   const app = new Hono();
 
-  app.get('/', (c) => c.json({ needsSetup: needsSetup(db) }));
+  app.get('/', async (c) => c.json({ needsSetup: await needsSetup(backend) }));
 
   app.post('/', async (c) => {
-    if (!needsSetup(db)) {
+    if (!(await needsSetup(backend))) {
       return c.json({ error: 'instance is already set up' }, 409);
     }
     const body = (await c.req.json().catch(() => null)) as {
@@ -44,11 +47,8 @@ export function makeSetupRoute(db: Database): Hono {
         400,
       );
     }
-    // The needsSetup check above is a fast path, not the guard: two requests can
-    // both pass it. claimSetup's atomic compare-and-set picks the single winner;
-    // a loser (or any already-claimed instance) surfaces here as a 409.
     try {
-      await claimSetup(db, email, check.password, displayName);
+      await claimSetup(backend, permissions, email, check.password, displayName);
     } catch (err) {
       if (err instanceof AlreadyClaimedError) {
         return c.json({ error: 'instance is already set up' }, 409);

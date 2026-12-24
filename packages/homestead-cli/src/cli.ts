@@ -507,77 +507,25 @@ async function keyCmd(args: string[]): Promise<number> {
   }
 }
 
-async function backupCmd(args: string[]): Promise<number> {
-  const parsed = parse(args, {
-    'data-dir': { type: 'string' },
-    out: { type: 'string' },
-    recipient: { type: 'string' },
-    'recipient-file': { type: 'string' },
-  });
-  if (!parsed) return 1;
-  const { backupCmd: runBackup } = await import('./backup.ts');
-  return runBackup({
-    dataDir: strFlag(parsed.values['data-dir']),
-    out: strFlag(parsed.values.out),
-    recipient: strFlag(parsed.values.recipient),
-    recipientFile: strFlag(parsed.values['recipient-file']),
-    stamp: backupStamp(),
-  });
+async function backupCmd(_args: string[]): Promise<number> {
+  console.error(
+    'Backups are now handled natively by myhomestead/homestead (encrypted deduplicated snapshots). Run `homestead backup` against your myhomestead server.',
+  );
+  return 1;
 }
 
-async function backupKeyCmd(args: string[]): Promise<number> {
-  const [sub, ...rest] = args;
-  const parsed = parse(rest, {
-    'recipient-file': { type: 'string' },
-    out: { type: 'string' },
-    identity: { type: 'boolean' },
-    force: { type: 'boolean' },
-  });
-  if (!parsed) return 1;
-  const { generateBackupKeyCmd, showBackupKeyCmd } = await import('./backup-key.ts');
-  switch (sub) {
-    case 'generate':
-      return generateBackupKeyCmd({
-        recipientFile: strFlag(parsed.values['recipient-file']),
-        out: strFlag(parsed.values.out),
-        force: parsed.values.force === true,
-      });
-    case 'show':
-      return showBackupKeyCmd({
-        recipientFile: strFlag(parsed.values['recipient-file']),
-        identity: parsed.values.identity === true,
-      });
-    default:
-      console.error('usage: homestead backup-key <generate|show> [--out=PATH] [--identity]');
-      return 1;
-  }
+async function backupKeyCmd(_args: string[]): Promise<number> {
+  console.error(
+    'Backup keys and emergency recovery keys are managed natively by myhomestead/homestead.',
+  );
+  return 1;
 }
 
-/** Compact UTC stamp (YYYYMMDD-HHMMSS) for backup/restore filenames. */
-function backupStamp(): string {
-  return new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
-}
-
-async function restoreCmd(args: string[]): Promise<number> {
-  const parsed = parse(args, {
-    from: { type: 'string' },
-    'data-dir': { type: 'string' },
-    verify: { type: 'boolean' },
-    force: { type: 'boolean' },
-    'allow-key-mismatch': { type: 'boolean' },
-    identity: { type: 'string' },
-  });
-  if (!parsed) return 1;
-  const { restoreCmd: runRestore } = await import('./restore.ts');
-  return runRestore({
-    from: strFlag(parsed.values.from),
-    dataDir: strFlag(parsed.values['data-dir']),
-    verify: parsed.values.verify === true,
-    force: parsed.values.force === true,
-    allowKeyMismatch: parsed.values['allow-key-mismatch'] === true,
-    identity: strFlag(parsed.values.identity),
-    stamp: backupStamp(),
-  });
+async function restoreCmd(_args: string[]): Promise<number> {
+  console.error(
+    'Restores are now handled natively by myhomestead/homestead. Run `homestead backup restore` via the myhomestead CLI.',
+  );
+  return 1;
 }
 
 async function initAppCmd(args: string[]): Promise<number> {

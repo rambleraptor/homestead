@@ -40,6 +40,8 @@ export default defineConfig({
     // multi-second import is paid once per worker, not once per file.
     // bootHomestead()/close() reset every piece of per-test state.
     isolate: false,
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     // Each worker loads that graph itself (~3s of CPU), so past a couple of
     // workers the extra parallelism costs more than it buys.
     maxWorkers: '50%',

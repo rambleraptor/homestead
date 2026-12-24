@@ -1,17 +1,8 @@
 /**
- * Apply app-declared schema to the engine on boot. Idempotent — creates
- * what's missing, patches drift, no-ops when in sync.
- *
- * The old sidecar logged in over HTTP with AEPBASE_ADMIN_EMAIL/PASSWORD from
- * credentials.json; now the server mints a short-lived admin token directly
- * in its own database and revokes it when done — no stored credentials.
- *
- * Relies on the app registry being initialized (importing ../app-registry).
+ * Apply app-declared schemas, permissions baseline, and data migrations to
+ * `myhomestead/homestead` on boot. Idempotent.
  */
 
-import type { Database } from './engine/sqlite';
-import { createLogger } from './log';
-import { syncResourceDefinitions } from '@rambleraptor/homestead-core/resources/sync';
 import { BUILTIN_RESOURCE_DEFS } from '@rambleraptor/homestead-core/resources/builtins';
 import { PERMISSION_RESOURCE_DEFS } from '@rambleraptor/homestead-core/permissions/resources';
 import { seedPermissions } from '@rambleraptor/homestead-core/permissions/seed';
@@ -19,74 +10,38 @@ import {
   householdApps,
   householdCollections,
 } from '@rambleraptor/homestead-core/permissions/household';
-import { syncAppFlagsSchema } from '@rambleraptor/homestead-core/app-flags/sync';
-import { syncUserSettingsSchema } from '@rambleraptor/homestead-core/user-settings/sync';
 import { sweepStaleOperations } from '@rambleraptor/homestead-core/server/operations';
+import type { AdapterPermissions } from './adapter/permissions';
+import type { AdapterRegistry } from './adapter/registry';
+import { syncSchemasToMyHomestead } from './adapter/schema';
 import {
-  getAllAppFlagDefs,
   getAllApps,
   getAllMigrations,
   getAllResourceDefs,
-  getAllUserSettingDefs,
+  oauthConfig,
 } from './app-registry';
+import type { MyHomesteadBackend } from './backend/process';
 import { mintAdminToken } from './bootstrap';
-import { fieldsNeedingMasterKey, missingMasterKeyWarning } from './engine/key-check';
+import { createLogger } from './log';
 import { runMigrations } from './migrations';
+import { encryptionEnabled } from './security/crypto';
 
 const log = createLogger('schema-sync');
 
-/**
- * Fold every migration's `drops` into a `resource → {fields}` map the syncs hand
- * to the engine, so a populated column named by a `drops` entry is allowed to
- * drop while every other populated column is refused.
- *
- * All three syncs draw from this, not just the resource one: `app-flag` and
- * `user-preference` have generated schemas whose columns come from declared
- * flags and user settings, so removing a declaration is a column drop like any
- * other and needs the same authorization route. Name them by their `singular`
- * in a migration's `drops` — `{ resource: 'user-preference', field:
- * 'credit_cards__perk_reminder' }`.
- */
-function collectAuthorizedDrops(): Map<string, Set<string>> {
-  const map = new Map<string, Set<string>>();
-  for (const migration of getAllMigrations()) {
-    for (const drop of migration.drops ?? []) {
-      const fields = map.get(drop.resource) ?? new Set<string>();
-      fields.add(drop.field);
-      map.set(drop.resource, fields);
-    }
-  }
-  return map;
-}
-
-export async function syncSchema(db: Database, aepbaseUrl: string): Promise<void> {
-  let admin;
-  try {
-    admin = mintAdminToken(db);
-  } catch (error) {
-    log.error('no admin available; skipping sync', { err: error });
-    return;
-  }
-
+export async function syncSchema(
+  backend: MyHomesteadBackend,
+  registry: AdapterRegistry,
+  permissions: AdapterPermissions,
+  aepbaseUrl: string,
+): Promise<void> {
+  const admin = mintAdminToken(backend);
   const token = admin.token;
-  const authorizedDrops = collectAuthorizedDrops();
-  try {
-    // Hoisted: the permissions seeder derives the household roles' covered
-    // collections from the same declared set the schema sync applies.
-    const defs = [
-      ...BUILTIN_RESOURCE_DEFS,
-      ...PERMISSION_RESOURCE_DEFS,
-      ...getAllResourceDefs(),
-    ];
 
+  try {
+    // 1. Sync all collection schemas + Permissions v2 policies + `users` extension + groups.
     let resourcesSynced = false;
     try {
-      const result = await syncResourceDefinitions({
-        aepbaseUrl,
-        token,
-        defs,
-        authorizedDrops,
-      });
+      const result = await syncSchemasToMyHomestead(backend, registry);
       if (!result.created.length && !result.updated.length) {
         log.child('resources').info('schema already in sync', {
           definitions: result.unchanged.length,
@@ -97,24 +52,54 @@ export async function syncSchema(db: Database, aepbaseUrl: string): Promise<void
       log.child('resources').error('schema sync failed', { err: error });
     }
 
-    // Run data migrations once the collections they target exist. Skipped if
-    // the resource sync failed — migrating against a half-applied schema would
-    // only record spurious failures. The runner is idempotent (a succeeded
-    // migration is remembered), so a later boot retries anything still pending.
+    // 2. Sync external OAuth2 providers (if configured in `homestead.config.ts`) into `myhomestead`.
+    const oauth = oauthConfig();
+    if (oauth?.providers?.length) {
+      for (const provider of oauth.providers) {
+        try {
+          await backend.json('/v1/auth/oauth-providers', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: provider.name,
+              kind:
+                provider.name === 'google' || provider.name === 'github'
+                  ? provider.name
+                  : 'oidc',
+              display_name: provider.displayName,
+              client_id: provider.clientId,
+              client_secret: provider.clientSecret,
+              auth_url: provider.authUrl,
+              token_url: provider.tokenUrl,
+              userinfo_url: provider.userInfoUrl,
+              scopes: provider.scopes,
+              enabled: true,
+            }),
+          });
+        } catch (error) {
+          log.child('oauth').warn('failed to sync oauth provider', {
+            provider: provider.name,
+            err: error,
+          });
+        }
+      }
+    }
+
+    // 3. Run data migrations once the collections exist.
     if (resourcesSynced) {
       try {
-        await runMigrations(db, { token, migrations: getAllMigrations() });
+        await runMigrations(backend, { token, migrations: getAllMigrations() });
       } catch (error) {
         log.child('migrations').error('migration pass failed', { err: error });
       }
     }
 
-    // Seed the permissions baseline (roles + role-bearing groups) once the
-    // definitions exist. Idempotent: seeds each collection only when empty
-    // (§8). No grant is seeded — a household starts closed. The built-in roles
-    // name the collections they cover, so they're reconciled against what this
-    // household currently declares: installing an app extends them, removing
-    // one retracts them.
+    // 4. Seed the permissions baseline (`roles` + built-in `groups` role bindings).
+    const defs = [
+      ...BUILTIN_RESOURCE_DEFS,
+      ...PERMISSION_RESOURCE_DEFS,
+      ...getAllResourceDefs(),
+    ];
     try {
       const seeded = await seedPermissions(
         aepbaseUrl,
@@ -134,8 +119,7 @@ export async function syncSchema(db: Database, aepbaseUrl: string): Promise<void
       log.child('permissions').error('baseline seed failed', { err: error });
     }
 
-    // Fail operations orphaned by a restart (must run after the `operations`
-    // table exists, i.e. after the resource sync above).
+    // 5. Sweep stale operations left behind by an earlier restart.
     try {
       const swept = await sweepStaleOperations({ aepbaseUrl, token });
       if (swept > 0) {
@@ -147,34 +131,24 @@ export async function syncSchema(db: Database, aepbaseUrl: string): Promise<void
       log.child('operations').error('stale-operation sweep failed', { err: error });
     }
 
-    try {
-      const result = await syncAppFlagsSchema({
-        aepbaseUrl,
-        token,
-        defs: getAllAppFlagDefs() as never,
-        authorizedDrops: authorizedDrops.get('app-flag'),
-      });
-      if (result.action === 'noop') log.child('app-flags').info('schema already in sync');
-    } catch (error) {
-      log.child('app-flags').error('schema sync failed', { err: error });
-    }
+    // 6. Warm the synchronous household directory & secrets caches.
+    await permissions.loadGroupRoles();
+    await permissions.refreshHouseholdCache();
+    await permissions.refreshSecretsCache();
 
-    try {
-      const result = await syncUserSettingsSchema({
-        aepbaseUrl,
-        token,
-        defs: getAllUserSettingDefs() as never,
-        authorizedDrops: authorizedDrops.get('user-preference'),
-      });
-      if (result.action === 'noop') log.child('user-settings').info('schema already in sync');
-    } catch (error) {
-      log.child('user-settings').error('schema sync failed', { err: error });
+    // 7. Warn if any encrypted/secret fields are declared without a master key.
+    if (!encryptionEnabled()) {
+      const keyless: string[] = [];
+      for (const reg of registry.all()) {
+        for (const f of reg.encryptedFields) keyless.push(`${reg.def.singular}.${f}`);
+        for (const f of reg.secretFields.keys()) keyless.push(`${reg.def.singular}.${f}`);
+      }
+      if (keyless.length > 0) {
+        log.child('encryption').warn(
+          `no master key configured; writes to encrypted/secret fields (${keyless.join(', ')}) will be refused`,
+        );
+      }
     }
-
-    // Encrypted fields refuse writes without a master key: say so now, by
-    // name, rather than leave it to the first failed save.
-    const keyless = fieldsNeedingMasterKey(db);
-    if (keyless.length > 0) log.child('encryption').warn(missingMasterKeyWarning(keyless));
   } finally {
     admin.revoke();
   }

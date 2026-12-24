@@ -20,7 +20,7 @@ import { aiEmbed, tool } from '../ai/generate';
 import { fileEmbeds } from '../../resources/ai-fields';
 import { referenceFields, referenceId } from '../../resources/references';
 import type { ResourceDefinition } from '../../resources/types';
-import { getVectorStore } from '../vectors/store';
+import { getHybridSearch, getVectorStore } from '../vectors/store';
 import { recordTitle } from '../../resources/display';
 
 /** Built-in user root — searchable resources may reference it (`created_by`). */
@@ -59,14 +59,16 @@ function embeddedResources(defs: ResourceDefinition[]): ResourceDefinition[] {
 
 /**
  * Build the search tool, or return null when it shouldn't exist (no embedded
- * resources, or embedding/vector store unconfigured).
+ * resources, or neither backend hybrid search nor embedding+vector store is wired).
  */
 export function makeSearchTool(opts: {
   defs: ResourceDefinition[];
   token: string;
 }) {
   const resources = embeddedResources(opts.defs);
-  if (resources.length === 0 || !isEmbeddingConfigured() || !getVectorStore()) {
+  const hasHybrid = Boolean(getHybridSearch());
+  const hasLegacyVectors = isEmbeddingConfigured() && Boolean(getVectorStore());
+  if (resources.length === 0 || (!hasHybrid && !hasLegacyVectors)) {
     return null;
   }
 
@@ -123,23 +125,56 @@ export function makeSearchTool(opts: {
       const { query } = args;
       const hs = serverClient(opts.token);
       const limit = Math.min(Math.max(args.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
+      const hybrid = getHybridSearch();
       const store = getVectorStore();
-      if (!store) return { error: 'Document search is not available.' };
 
-      const wantSingulars = args.resources
-        ?.map((p) => pluralToSingular.get(p))
-        .filter((s): s is string => Boolean(s));
+      let hits: Array<{
+        resource: string;
+        record: string;
+        field: string;
+        text: string;
+        score: number;
+      }>;
 
-      const [vector] = await aiEmbed([query]);
-      const hits = await store.search({
-        vector,
-        // The query uses the instance-default embedding model, so it can only
-        // match vectors that model produced. Fields pinned to a different model
-        // via `ai.embed.embedding_model` are intentionally not searched here.
-        model: getEmbeddingModelId(),
-        limit: limit * CANDIDATE_FACTOR,
-        resources: wantSingulars,
-      });
+      if (hybrid) {
+        const wantCollections = args.resources?.length ? args.resources : plurals;
+        const hybridHits = await hybrid.search({
+          token: opts.token,
+          query,
+          collections: wantCollections,
+          limit: limit * CANDIDATE_FACTOR,
+        });
+        hits = hybridHits
+          .map((h) => {
+            const singular = pluralToSingular.get(h.collection);
+            if (!singular) return null;
+            return {
+              resource: singular,
+              record: h.id,
+              field: 'content',
+              text: h.snippet || h.title || '',
+              score: h.score,
+            };
+          })
+          .filter((h): h is NonNullable<typeof h> => h !== null);
+      } else if (store) {
+        const wantSingulars = args.resources
+          ?.map((p) => pluralToSingular.get(p))
+          .filter((s): s is string => Boolean(s));
+
+        const [vector] = await aiEmbed([query]);
+        hits = await store.search({
+          vector,
+          // The query uses the instance-default embedding model, so it can only
+          // match vectors that model produced. Fields pinned to a different model
+          // via `ai.embed.embedding_model` are intentionally not searched here.
+          model: getEmbeddingModelId(),
+          limit: limit * CANDIDATE_FACTOR,
+          resources: wantSingulars,
+        });
+      } else {
+        return { error: 'Document search is not available.' };
+      }
 
       // Resolve one reference id → its target's display label, caching across
       // hits so a repeated creator/person is fetched once.

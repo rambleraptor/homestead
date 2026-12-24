@@ -1,16 +1,11 @@
 /**
  * `bun tools/reset-password.ts --data-dir <dir> [--email <email>]`
  *
- * Rotates the superuser password by writing directly to the sqlite db — the
- * recovery path when the printed-once boot password is lost. Invoked by the
- * launcher (`homestead admin reset-password`) as a bun child so the binary
- * never bundles engine code: the hashing/token logic always comes from the
- * project's homestead-server version, matching the db it touches.
+ * Rotates a household superuser's password via `myhomestead/homestead`.
  */
 
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { Database } from '../engine/sqlite';
+import { resolve } from 'node:path';
+import { connectMyHomestead } from '../backend/process';
 import { resetSuperuserPassword } from '../bootstrap';
 import { flagValue } from './flags';
 
@@ -21,15 +16,9 @@ if (!dataDir) {
   process.exit(1);
 }
 
-const dbPath = join(resolve(dataDir), 'aepbase.db');
-if (!existsSync(dbPath)) {
-  console.error(`no database at ${dbPath} — has the server booted at least once?`);
-  process.exit(1);
-}
-
-const db = new Database(dbPath);
+const backend = await connectMyHomestead({ dataDir: resolve(dataDir) });
 try {
-  const { email, password } = await resetSuperuserPassword(db, flagValue(argv, '--email'));
+  const { email, password } = await resetSuperuserPassword(backend, flagValue(argv, '--email'));
   console.log('superuser password reset:');
   console.log(`  Email:    ${email}`);
   console.log(`  Password: ${password}`);
@@ -37,5 +26,5 @@ try {
   console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);
 } finally {
-  db.close();
+  await backend.close();
 }

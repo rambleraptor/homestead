@@ -15,7 +15,7 @@
  * picks up the same chat mid-stream.
  */
 
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Chat, useChat } from '@ai-sdk/react';
 import type { FileUIPart } from 'ai';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
@@ -194,14 +194,15 @@ export function useConversation(conversationId: string | null, options: UseConve
   });
   const stored = history.data;
   const localBusy = status === 'submitted' || status === 'streaming';
+  const [answering, setAnswering] = useState(false);
   const settled = stored?.find((m) => m.id === session.settling);
   const awaitingStore = !!session.settling && (!settled || settled.status === 'streaming');
 
   useEffect(() => {
-    if (!stored || localBusy || awaitingStore) return;
+    if (!stored || localBusy || awaitingStore || answering) return;
     session.settling = undefined;
     setMessages(stored.map(toUiMessage));
-  }, [session, stored, localBusy, awaitingStore, setMessages]);
+  }, [session, stored, localBusy, awaitingStore, answering, setMessages]);
 
   useResourceEvents(['chat-message', 'conversation'], (change) => {
     if (!conversationId) return;
@@ -266,8 +267,13 @@ export function useConversation(conversationId: string | null, options: UseConve
       if (isBusy(session.chat) || remoteRunning) {
         throw new Error('wait for the current reply to finish');
       }
-      await addToolApprovalResponse({ id: approvalId, approved });
-      await sendMessage();
+      setAnswering(true);
+      try {
+        await addToolApprovalResponse({ id: approvalId, approved });
+        await sendMessage();
+      } finally {
+        setAnswering(false);
+      }
       if (session.chat.status === 'error') throw session.chat.error;
     },
     [session, addToolApprovalResponse, sendMessage, remoteRunning],

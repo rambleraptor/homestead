@@ -1,10 +1,16 @@
 name: Setup workspace
-description: Node (with the npm cache), optionally Bun, and the workspace install.
+description: Node (with the npm cache), optionally Bun and the myhomestead binary, and the workspace install.
 
 inputs:
   bun:
     description: Also install Bun.
     default: 'false'
+  myhomestead:
+    description: Also install the myhomestead/homestead backend binary and export MYHOMESTEAD_BIN.
+    default: 'false'
+  myhomestead-version:
+    description: Release tag of myhomestead/homestead to install.
+    default: 'v0.1.0'
 
 runs:
   using: composite
@@ -22,6 +28,36 @@ runs:
       uses: oven-sh/setup-bun@v2
       with:
         bun-version: latest
+
+    - name: Cache myhomestead binary
+      id: mh-cache
+      if: inputs.myhomestead == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/myhomestead/${{ inputs.myhomestead-version }}
+        key: myhomestead-${{ runner.os }}-${{ runner.arch }}-${{ inputs.myhomestead-version }}
+
+    - name: Install myhomestead binary
+      if: inputs.myhomestead == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        VER="${{ inputs.myhomestead-version }}"
+        DEST="$HOME/.cache/myhomestead/$VER"
+        BIN="$DEST/homestead"
+        if [ ! -x "$BIN" ]; then
+          mkdir -p "$DEST"
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            x86_64)  TARGET="x86_64-unknown-linux-gnu" ;;
+            aarch64) TARGET="aarch64-unknown-linux-gnu" ;;
+            *)       echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
+          esac
+          URL="https://github.com/myhomestead/homestead/releases/download/${VER}/homestead-${VER}-${TARGET}.tar.gz"
+          curl -fsSL "$URL" | tar -xz --strip-components=1 -C "$DEST"
+          chmod +x "$BIN"
+        fi
+        echo "MYHOMESTEAD_BIN=$BIN" >> "$GITHUB_ENV"
 
     - name: Install dependencies
       shell: bash

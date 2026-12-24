@@ -1,24 +1,24 @@
 /**
- * Readiness check. Probes the database with `SELECT 1` rather than reporting a
- * static 200, so a process that is up but can't reach SQLite is reported
- * unhealthy (503) — the signal a load balancer or `systemd`/container health
- * probe actually needs. `ok` is kept alongside `status` for back-compat with
- * any probe that read the old `{ ok: true }` shape.
+ * Readiness check — probes the `myhomestead` backend instead of a local SQLite
+ * database. Reports 503 when `myhomestead` is unreachable.
  */
 
 import { Hono } from 'hono';
-import type { Database } from '../engine/sqlite';
+import type { MyHomesteadBackend } from '../backend/process';
 import { log } from '../log';
 
-export function makeHealthRoute(db: Database): Hono {
+export function makeHealthRoute(backend: Pick<MyHomesteadBackend, 'healthCheck'>): Hono {
   const app = new Hono();
-  app.get('/', (c) => {
+  app.get('/', async (c) => {
     try {
-      db.query('SELECT 1').get();
+      const ok = await backend.healthCheck();
+      if (!ok) {
+        return c.json({ ok: false, status: 'error', error: 'myhomestead backend unreachable' }, 503);
+      }
       return c.json({ ok: true, status: 'ok' });
     } catch (err) {
-      log.error('health check failed: database unreachable', { err });
-      return c.json({ ok: false, status: 'error', error: 'database unreachable' }, 503);
+      log.error('health check failed: myhomestead unreachable', { err });
+      return c.json({ ok: false, status: 'error', error: 'myhomestead backend unreachable' }, 503);
     }
   });
   return app;

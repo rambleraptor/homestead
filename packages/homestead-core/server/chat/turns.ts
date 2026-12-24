@@ -498,10 +498,11 @@ export async function handleTurn(
     };
     // A retried send reuses its id, so it lands here as a 409 — not a duplicate.
     history.push(await messages.create(userBody, { id: message!.id }));
-    await messages.create(
+    const createdAssistant = await messages.create(
       { seq: seq + 1, role: 'assistant', content: '', parts: [], status: 'streaming' },
       { id: assistantId },
     );
+    assistantId = createdAssistant.id;
     await conversations.record(conversationId).update({ status: 'running', last_message_at: now() });
   }
 

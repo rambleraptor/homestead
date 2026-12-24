@@ -41,7 +41,7 @@ describe('Save from iPhone', () => {
     await bookmarks.expectNoIphoneBodyVisibility();
     const request = await bookmarks.iphoneShortcutRequest();
     expect(request.url).toMatch(/\/api\/aep\/bookmarks$/);
-    expect(request.authorization).toMatch(/^Bearer hsd_pat_[0-9a-f]+$/);
+    expect(request.authorization).toMatch(/^Bearer (hsd_pat_|hst_)[0-9a-zA-Z_-]+$/);
 
     const res = await share(request, { url: ARTICLE_URL });
     expect(res.ok).toBe(true);
