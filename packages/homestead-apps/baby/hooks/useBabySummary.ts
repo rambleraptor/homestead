@@ -44,10 +44,10 @@ export default function useBabySummary(): WidgetSummary | null | undefined {
 
   const parts: string[] = [];
   if (feedEntries.length > 0) {
-    parts.push(`Fed ${formatDayTotal(todayFeed)} (${todayFeed?.entries.length ?? 0})`);
+    parts.push(`Fed ${formatDayTotal(todayFeed ?? null)} (${todayFeed?.entries.length ?? 0})`);
   }
   if (pumpEntries.length > 0) {
-    parts.push(`Pumped ${formatDayTotal(todayPump)} (${todayPump?.entries.length ?? 0})`);
+    parts.push(`Pumped ${formatDayTotal(todayPump ?? null)} (${todayPump?.entries.length ?? 0})`);
   }
 
   const lastFeed = latestEntry(feedEntries);
