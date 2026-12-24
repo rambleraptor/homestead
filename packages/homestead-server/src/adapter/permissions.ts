@@ -284,6 +284,7 @@ export class AdapterPermissions {
           });
         }
       }
+      members.sort((a, b) => a.name.localeCompare(b.name));
       this.householdCache = members;
     } catch {
       // Backend might still be initializing.
