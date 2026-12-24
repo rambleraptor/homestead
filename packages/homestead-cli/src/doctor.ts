@@ -149,9 +149,8 @@ function masterKeyCheck(dir: string): Check {
  */
 function encryptedFieldsOf(dir: string): string[] | null {
   try {
-    const { dataDir } = loadProject(dir);
     const tool = resolveServerModule(dir, 'tools', 'encrypted-fields.ts');
-    const cmd = findRuntime(dir).run(tool, ['--db', join(dataDir, 'aepbase.db')]);
+    const cmd = findRuntime(dir).run(tool, []);
     const result = spawnSync(cmd[0]!, cmd.slice(1), { cwd: dir, encoding: 'utf8' });
     if (result.error || result.status !== 0) return null;
     const parsed = JSON.parse(result.stdout) as { fields?: unknown };
@@ -180,16 +179,11 @@ function aiKeyCheck(dir: string): Check {
   };
 }
 
-/**
- * Which of `ids` have a stored credential value, read through the project's
- * homestead-server (`tools/stored-credentials.ts`) — whether one is there,
- * never the value. Null when it can't be read.
- */
 function storedCredentialsOf(dir: string, ids: string[]): string[] | null {
   try {
     const { dataDir } = loadProject(dir);
     const tool = resolveServerModule(dir, 'tools', 'stored-credentials.ts');
-    const cmd = findRuntime(dir).run(tool, ['--db', join(dataDir, 'aepbase.db'), '--ids', ids.join(',')]);
+    const cmd = findRuntime(dir).run(tool, ['--data-dir', dataDir, '--ids', ids.join(',')]);
     const result = spawnSync(cmd[0]!, cmd.slice(1), { cwd: dir, encoding: 'utf8' });
     if (result.error || result.status !== 0) return null;
     const parsed = JSON.parse(result.stdout) as { stored?: unknown };

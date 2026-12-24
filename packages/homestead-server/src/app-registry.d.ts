@@ -13,7 +13,24 @@ import type {
 } from '@rambleraptor/homestead-core/apps/registry';
 import type { AppAccessMap } from '@rambleraptor/homestead-core/apps/access-map';
 import type { AppConfig } from '@rambleraptor/homestead-core/apps/types';
-import type { OAuthConfig } from './engine/oauth';
+
+export interface OAuthProviderConfig {
+  name: string;
+  displayName?: string;
+  clientId: string;
+  clientSecret: string;
+  scopes?: string[];
+  authUrl?: string;
+  tokenUrl?: string;
+  userInfoUrl?: string;
+  trustEmailVerified?: boolean;
+}
+
+export interface OAuthConfig {
+  redirectBaseUrl?: string;
+  successRedirect?: string;
+  providers: OAuthProviderConfig[];
+}
 
 export function appAccessMap(): AppAccessMap | null;
 export function oauthConfig(): OAuthConfig | null;

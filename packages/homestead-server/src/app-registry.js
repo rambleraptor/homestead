@@ -46,7 +46,7 @@ const config = (
   await import(
     process.env.HOMESTEAD_CONFIG
       ? pathToFileURL(process.env.HOMESTEAD_CONFIG).href
-      : '../../../homestead.config.ts'
+      : new URL('../../../homestead.config.ts', import.meta.url).href
   )
 ).default;
 

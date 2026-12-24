@@ -12,6 +12,9 @@ type Handler = (req: Request) => Response | Promise<Response>;
 /** Requests that stay open by design (the SSE change feed) and never count as in flight. */
 const LONG_LIVED_PATHS = new Set(['/api/events']);
 
+/** Original platform fetch captured before the VM shim replaces `globalThis.fetch`. */
+export const nativeFetch: typeof fetch = globalThis.fetch.bind(globalThis);
+
 let active: Handler | null = null;
 let installed = false;
 let inFlight = 0;

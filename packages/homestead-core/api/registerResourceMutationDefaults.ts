@@ -59,9 +59,9 @@ import {
  */
 export function newRecordId(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
-    return crypto.randomUUID().replace(/-/g, '');
+    return `r${crypto.randomUUID().replace(/-/g, '')}`;
   }
-  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+  return `r${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 }
 
 /**

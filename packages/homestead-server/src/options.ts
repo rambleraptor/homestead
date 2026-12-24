@@ -27,7 +27,7 @@ export const DEFAULT_PUBLIC_PORT = 3000;
  *  slash matters: `isServerPath` matches the bare prefix exactly and anything
  *  under it, so `/health/` claims `/health` and `/health/x` but leaves an SPA
  *  route like `/health-records` alone. */
-const SERVER_PREFIXES = ['/api/', '/oauth/', '/oauth2/', '/.well-known/', '/health/'];
+const SERVER_PREFIXES = ['/api/', '/oauth/', '/oauth2/', '/.well-known/', '/health/', '/mcp/'];
 
 export function isServerPath(path: string): boolean {
   return SERVER_PREFIXES.some((p) => path === p || path === p.replace(/\/$/, '') || path.startsWith(p));

@@ -1,48 +1,27 @@
 /**
- * First-party session auth:
+ * First-party session auth routes backed directly by `myhomestead/homestead` Auth v2:
  * `POST /api/auth/{login,refresh,logout,change-password,logout-all}`.
- *
- * This is the SPA's login path. Unlike the engine's `/users:login` (which the
- * CLI uses and which mints a non-expiring token), these routes go through the
- * auth service, so the SPA gets a short-lived access token plus a refresh
- * token it can rotate. Access tokens are ordinary engine tokens, so every
- * other `/api/aep` call keeps working with the returned `access_token`.
- *
- * `change-password` lives here rather than on `PATCH /users/{id}` because it is
- * the one password write that proves the caller knows the *current* password —
- * the engine's user PATCH is superuser-only for exactly that reason.
  */
 
 import { Hono } from 'hono';
-import type { Database } from '../engine/sqlite';
-import { nowRFC3339 } from '../engine/ids';
-import { hashPassword, validatePassword, verifyPasswordDummy } from '../engine/password';
-import {
-  extractBearerToken,
-  getUserByEmail,
-  getUserById,
-  revokeUserSessions,
-  verifyPassword,
-} from '../engine/users';
-import type { AuthService } from '../auth/service';
+import type { MyHomesteadAdapter } from '../adapter/gateway';
+import { mapBackendUser } from '../adapter/permissions';
+import type { MyHomesteadBackend } from '../backend/process';
+import { mintTokenForUser } from '../bootstrap';
+import { validatePassword } from '../security/password';
 
-interface PublicUser {
-  id: string;
-  email: string;
-  display_name?: string;
-  type: string;
+const SESSION_EXPIRES_IN_SECONDS = 86_400; // 24h hint for SPA refresh scheduling
+
+function extractBearerToken(req: Request): string {
+  const header = req.headers.get('authorization') ?? '';
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match ? match[1]!.trim() : '';
 }
 
-function toPublicUser(u: {
-  id: string;
-  email: string;
-  display_name?: string;
-  type: string;
-}): PublicUser {
-  return { id: u.id, email: u.email, display_name: u.display_name, type: u.type };
-}
-
-export function makeAuthRoutes(db: Database, auth: AuthService): Hono {
+export function makeAuthRoutes(
+  backend: MyHomesteadBackend,
+  adapter: MyHomesteadAdapter,
+): Hono {
   const app = new Hono();
 
   app.post('/login', async (c) => {
@@ -56,24 +35,35 @@ export function makeAuthRoutes(db: Database, auth: AuthService): Hono {
       return c.json({ error: 'email and password are required' }, 400);
     }
 
-    const found = getUserByEmail(db, email);
-    // Same generic message whether the email is unknown or the password is
-    // wrong. An unknown address still pays for a bcrypt verification (against a
-    // throwaway hash) so the two cases cost the same — short-circuiting here
-    // would make response time a reliable account-enumeration oracle.
-    const ok = found
-      ? await verifyPassword(password, found.hash)
-      : await verifyPasswordDummy(password);
-    if (!ok || !found) {
+    const res = await backend.rawFetch('/v1/auth:signInWithPassword', {
+      method: 'POST',
+      token: '',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    if (!res.ok) {
       return c.json({ error: 'invalid email or password' }, 401);
     }
-
-    const session = auth.issueSession(found.user.id);
+    const data = (await res.json()) as {
+      token: string;
+      expire_time?: string;
+      user?: Record<string, unknown>;
+    };
+    const user = data.user ? mapBackendUser(data.user) : undefined;
     return c.json({
-      access_token: session.access_token,
-      refresh_token: session.refresh_token,
-      expires_in: session.expires_in,
-      user: toPublicUser(found.user),
+      access_token: data.token,
+      // `myhomestead` session tokens carry sliding expiry; echo as refresh handle
+      // so the SPA's refresh flow stays compatible without a duplicate token table.
+      refresh_token: data.token,
+      expires_in: SESSION_EXPIRES_IN_SECONDS,
+      user: user
+        ? {
+            id: user.id,
+            email: user.email,
+            display_name: user.display_name,
+            type: user.type,
+          }
+        : undefined,
     });
   });
 
@@ -83,40 +73,32 @@ export function makeAuthRoutes(db: Database, auth: AuthService): Hono {
     if (!refreshToken) {
       return c.json({ error: 'refresh_token is required' }, 400);
     }
-    const session = auth.rotateRefresh(refreshToken);
-    if (!session) {
+    const caller = await adapter.authenticateToken(refreshToken);
+    if (!caller) {
       return c.json({ error: 'invalid or expired refresh token' }, 401);
     }
     return c.json({
-      access_token: session.access_token,
-      refresh_token: session.refresh_token,
-      expires_in: session.expires_in,
+      access_token: refreshToken,
+      refresh_token: refreshToken,
+      expires_in: SESSION_EXPIRES_IN_SECONDS,
     });
   });
 
-  app.post('/logout', (c) => {
-    // Revoke whatever access token is presented (and its refresh token). Not
-    // gated on validity: logging out with an already-dead token is a no-op.
+  app.post('/logout', async (c) => {
     const token = extractBearerToken(c.req.raw);
-    if (token) auth.revokeSession(token);
+    if (token) {
+      await backend.rawFetch('/v1/auth:signOut', {
+        method: 'POST',
+        token,
+      });
+    }
     return c.json({});
   });
 
-  /**
-   * Change the signed-in user's own password, proving they know the current
-   * one. On success every existing session is revoked — including sessions on
-   * other devices, and any session an attacker holds — and the caller is handed
-   * a fresh one so the tab they're using stays signed in.
-   */
   app.post('/change-password', async (c) => {
     const token = extractBearerToken(c.req.raw);
-    const caller = token ? auth.validateAccessToken(token) : null;
+    const caller = await adapter.authenticateToken(token);
     if (!caller) return c.json({ error: 'authentication required' }, 401);
-    // A PAT is a scoped automation credential, not a person at a keyboard;
-    // it must not be usable to rewrite the account's password.
-    if (caller.pat) {
-      return c.json({ error: 'a personal access token cannot change a password' }, 403);
-    }
 
     const body = (await c.req.json().catch(() => null)) as {
       current_password?: string;
@@ -127,56 +109,66 @@ export function makeAuthRoutes(db: Database, auth: AuthService): Hono {
     if (!currentPassword || !newPassword) {
       return c.json({ error: 'current_password and new_password are required' }, 400);
     }
-
-    const found = getUserById(db, caller.id);
-    if (!found) return c.json({ error: 'authentication required' }, 401);
-    // Fails closed for a federated-only account, whose stored hash is a
-    // sentinel no password can match.
-    if (!(await verifyPassword(currentPassword, found.hash))) {
-      return c.json({ error: 'current password is incorrect' }, 401);
-    }
-
     const check = validatePassword(newPassword);
     if (!check.ok) return c.json({ error: check.error }, 400);
     if (newPassword === currentPassword) {
       return c.json({ error: 'new password must be different from the current password' }, 400);
     }
 
-    db.query('UPDATE _users SET password_hash = ?, update_time = ? WHERE id = ?').run(
-      await hashPassword(check.password),
-      nowRFC3339(),
-      caller.id,
-    );
-    revokeUserSessions(db, caller.id);
+    const res = await backend.rawFetch('/v1/auth:changePassword', {
+      method: 'POST',
+      token,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: check.password,
+        revoke_other_sessions: true,
+      }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      return c.json(
+        { error: res.status === 401 ? 'current password is incorrect' : detail || 'password change failed' },
+        res.status === 401 ? 401 : 400,
+      );
+    }
 
-    const session = auth.issueSession(caller.id);
+    // Re-authenticate with the new password so the active tab gets a fresh token.
+    const signIn = await backend.rawFetch('/v1/auth:signInWithPassword', {
+      method: 'POST',
+      token: '',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: caller.user.email, password: check.password }),
+    });
+    if (signIn.ok) {
+      const fresh = (await signIn.json()) as { token: string };
+      return c.json({
+        access_token: fresh.token,
+        refresh_token: fresh.token,
+        expires_in: SESSION_EXPIRES_IN_SECONDS,
+      });
+    }
     return c.json({
-      access_token: session.access_token,
-      refresh_token: session.refresh_token,
-      expires_in: session.expires_in,
+      access_token: token,
+      refresh_token: token,
+      expires_in: SESSION_EXPIRES_IN_SECONDS,
     });
   });
 
-  /**
-   * Sign out everywhere: drop every session the user holds, then re-issue one
-   * for this caller so the current device stays signed in. Personal access
-   * tokens are untouched — they're separate credentials with their own
-   * revocation UI (see `revokeUserSessions`).
-   */
-  app.post('/logout-all', (c) => {
+  app.post('/logout-all', async (c) => {
     const token = extractBearerToken(c.req.raw);
-    const caller = token ? auth.validateAccessToken(token) : null;
+    const caller = await adapter.authenticateToken(token);
     if (!caller) return c.json({ error: 'authentication required' }, 401);
-    if (caller.pat) {
-      return c.json({ error: 'a personal access token cannot revoke sessions' }, 403);
-    }
 
-    revokeUserSessions(db, caller.id);
-    const session = auth.issueSession(caller.id);
+    await backend.rawFetch(`/v1/users/${encodeURIComponent(caller.user.id)}:revokeSessions`, {
+      method: 'POST',
+      token,
+    });
+    const fresh = await mintTokenForUser(backend, caller.user.id);
     return c.json({
-      access_token: session.access_token,
-      refresh_token: session.refresh_token,
-      expires_in: session.expires_in,
+      access_token: fresh.token,
+      refresh_token: fresh.token,
+      expires_in: SESSION_EXPIRES_IN_SECONDS,
     });
   });
 

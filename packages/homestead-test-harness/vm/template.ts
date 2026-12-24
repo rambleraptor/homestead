@@ -1,23 +1,21 @@
 /**
- * One fully-booted database per worker, built on the first `bootHomestead()`.
+ * One fully-booted `myhomestead` template database per worker, built on the
+ * first `bootHomestead()`.
  *
- * Boots the app once, runs the schema sync + migrations + permissions seed,
- * claims the admin account, and creates a member user — the same state the
- * Playwright suite reaches through global-setup and its `testUser` fixture.
- * The result is captured with `VACUUM INTO`; every test then starts from a
- * copy of it, so per-test setup is a file copy instead of a boot + sync.
- *
- * Built in the worker rather than in a Vitest globalSetup: the worker has to
- * load the server and SPA module graphs anyway, and loading them a second
- * time in the main process cost more than the build itself.
+ * Spawns an ephemeral `myhomestead` binary, runs schema sync + migrations +
+ * permissions seed, claims the admin account, creates the member & Sam
+ * accounts, mints pre-authenticated tokens, and shuts `myhomestead` down
+ * cleanly so SQLite checkpoints into `homestead.db`. Every test then copies
+ * the template database + service credentials and launches a fresh ephemeral
+ * `myhomestead` over it.
  */
 
-import { mkdir, mkdtemp } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '@rambleraptor/homestead-server/src/app';
 import { mintTokenForUser } from '@rambleraptor/homestead-server/src/bootstrap';
-import { setActiveHandler } from './fetch-shim';
+import { nativeFetch, setActiveHandler } from './fetch-shim';
 import { VM_ORIGIN } from './origin';
 import {
   readCachedTemplate,
@@ -30,10 +28,6 @@ export interface VmUser {
   id: string;
   email: string;
   password: string;
-  /**
-   * A session token minted into the template, so every copy of the database
-   * already holds it — `loginAs` uses it to skip the login form.
-   */
   token: string;
 }
 
@@ -41,14 +35,17 @@ export interface VmTemplate {
   dbPath: string;
   admin: VmUser;
   member: VmUser;
-  /** A second household member ("Sam"), for specs about seeing someone else's changes. */
   householdMember: VmUser & { name: string };
+  serviceEmail: string;
+  servicePassword: string;
+  serviceToken: string;
 }
 
 const ADMIN = { email: 'admin@vm.test', password: 'vm-admin-password' };
 const MEMBER = { email: 'member@vm.test', password: 'vm-member-password' };
 const HOUSEHOLD_MEMBER = { email: 'sam@vm.test', password: 'vm-sam-password', name: 'Sam' };
-/** Seeded role-bearing group that confers the household member role. */
+const SERVICE_EMAIL = 'vm-service@internal.local';
+const SERVICE_PASSWORD = 'vm-service-password-12345';
 const MEMBER_GROUP_ID = 'members';
 
 async function call<T>(path: string, init: RequestInit & { token?: string } = {}): Promise<T> {
@@ -64,13 +61,27 @@ async function buildTemplate(): Promise<VmTemplate> {
   const root = await mkdtemp(join(tmpdir(), 'homestead-vm-template-'));
   const bootDir = join(root, 'boot');
   await mkdir(bootDir);
-  const app = await createApp({ dev: true, dataDir: bootDir, origin: VM_ORIGIN });
+  const app = await createApp({
+    dev: true,
+    dataDir: bootDir,
+    origin: VM_ORIGIN,
+    backend: {
+      superuserEmail: SERVICE_EMAIL,
+      superuserPassword: SERVICE_PASSWORD,
+      fetchImpl: nativeFetch,
+    },
+  });
   setActiveHandler(app.fetch);
+  let users: {
+    admin: VmUser;
+    member: VmUser;
+    householdMember: VmUser & { name: string };
+  };
+  const sourceDbPath = app.backend.dbPath!;
+  const serviceToken = app.backend.serviceToken;
   try {
-    // Lazy, like server.ts: core reads AEPBASE_URL at import time, and
-    // createApp() is what sets it.
     const { syncSchema } = await import('@rambleraptor/homestead-server/src/schema-sync');
-    await syncSchema(app.engine.db, app.engineBase);
+    await syncSchema(app.backend, app.registry, app.permissions, app.engineBase);
 
     await call('/api/setup', { method: 'POST', body: JSON.stringify(ADMIN) });
     const { token: adminToken } = await call<{ token: string }>('/api/aep/users/:login', {
@@ -78,7 +89,7 @@ async function buildTemplate(): Promise<VmTemplate> {
       body: JSON.stringify(ADMIN),
     });
     const admin = await call<{ id: string }>('/api/aep/users/me', { token: adminToken });
-    /** A regular user in the Members group, as the e2e fixtures create one. */
+
     const createMember = async (creds: { email: string; password: string }, displayName: string) => {
       const user = await call<{ id: string }>('/api/aep/users', {
         method: 'POST',
@@ -95,28 +106,47 @@ async function buildTemplate(): Promise<VmTemplate> {
     const member = await createMember(MEMBER, 'VM Member');
     const sam = await createMember(HOUSEHOLD_MEMBER, HOUSEHOLD_MEMBER.name);
 
-    const withToken = (creds: { email: string; password: string }, id: string): VmUser => ({
+    const withToken = async (
+      creds: { email: string; password: string },
+      id: string,
+    ): Promise<VmUser> => ({
       ...creds,
       id,
-      token: mintTokenForUser(app.engine.db, id).token,
+      token: (await mintTokenForUser(app.backend, id, 86_400)).token,
     });
     const { name, ...samCreds } = HOUSEHOLD_MEMBER;
-    const users = {
-      admin: withToken(ADMIN, admin.id),
-      member: withToken(MEMBER, member.id),
-      householdMember: { ...withToken(samCreds, sam.id), name },
+    users = {
+      admin: await withToken(ADMIN, admin.id),
+      member: await withToken(MEMBER, member.id),
+      householdMember: { ...(await withToken(samCreds, sam.id)), name },
     };
-
-    const dbPath = join(root, 'template.db');
-    app.engine.db.query('VACUUM INTO ?').run(dbPath);
-    return { dbPath, ...users };
   } finally {
     setActiveHandler(null);
-    app.close();
+    await app.close();
   }
+
+  // Flush SQLite WAL into the single main DB file so copying `template.db`
+  // preserves every table, user, group, grant, and pre-minted token.
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(sourceDbPath);
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    db.exec('PRAGMA journal_mode = DELETE;');
+  } finally {
+    db.close();
+  }
+
+  const dbPath = join(root, 'template.db');
+  await copyFile(sourceDbPath, dbPath);
+  return {
+    dbPath,
+    ...users,
+    serviceEmail: SERVICE_EMAIL,
+    servicePassword: SERVICE_PASSWORD,
+    serviceToken,
+  };
 }
 
-/** The on-disk cached template when its key still matches, else a fresh build (then cached). */
 async function loadTemplate(): Promise<VmTemplate> {
   if (!templateCacheEnabled()) return buildTemplate();
   const key = await templateCacheKey();
@@ -129,7 +159,6 @@ async function loadTemplate(): Promise<VmTemplate> {
 
 let template: Promise<VmTemplate> | null = null;
 
-/** This worker's template, loaded on first use. The OS reclaims a fresh build's tmpdir. */
 export function workerTemplate(): Promise<VmTemplate> {
   template ??= loadTemplate();
   return template;

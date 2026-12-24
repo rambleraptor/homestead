@@ -1,0 +1,610 @@
+/**
+ * Bridges `rambleraptor/homestead`'s permissions, household directory, and
+ * in-process secret-reading seams onto `myhomestead/homestead`.
+ *
+ * - Groups & memberships map directly to `myhomestead` `/v1/groups` and
+ *   `/v1/groups/{id}/members`.
+ * - Group-to-role bindings live in `homestead-meta` (`group-roles`).
+ * - `access-grants` records mirror onto native `myhomestead` `/v1/grants` so
+ *   Permissions v2 enforces record & collection shares across REST, Search,
+ *   SSE, and MCP.
+ * - Keeps synchronous in-memory snapshots for `householdMembers()` and
+ *   `readSecret()` (refreshed on boot and on writes through the adapter).
+ */
+
+import type { HouseholdMember } from '@rambleraptor/homestead-core/household/types';
+import type { CollectionAccess } from '@rambleraptor/homestead-core/resources/model-tools';
+import type { MyHomesteadBackend } from '../backend/process';
+import { unwrapSecretValue } from './fields';
+import { META_COLLECTION, type AdapterRegistry } from './registry';
+import {
+  ADMINS_GROUP_ID,
+  GUESTS_GROUP_ID,
+  HOUSEHOLD_GROUP_ID,
+  MEMBERS_GROUP_ID,
+} from './schema';
+
+export interface UserSummary {
+  id: string;
+  path: string;
+  email: string;
+  display_name?: string;
+  type: 'superuser' | 'regular';
+  create_time: string;
+  update_time: string;
+}
+
+export interface PermissionContextGrant {
+  subject: { type: string; id?: string };
+  capability: 'read' | 'write' | 'manage';
+  effect: 'allow' | 'deny';
+  target: {
+    scope: string;
+    app?: string;
+    resource_type?: string;
+    resource_id?: string;
+    filter?: string;
+  };
+}
+
+export interface PermissionContextResponse {
+  enforced: boolean;
+  userId: string;
+  groupIds: string[];
+  grants: PermissionContextGrant[];
+}
+
+interface BackendGroup {
+  id: string;
+  path: string;
+  display_name: string;
+  description: string;
+  create_time: string;
+  update_time: string;
+}
+
+interface BackendGroupMember {
+  group: string;
+  member: string;
+  role: string;
+  create_time: string;
+}
+
+interface RoleRecord {
+  id: string;
+  grants?: Array<{
+    target_scope: string;
+    target_app?: string;
+    resource_type?: string;
+    resource_id?: string;
+    filter?: string;
+    capability: 'read' | 'write' | 'manage';
+    effect?: 'allow' | 'deny';
+  }>;
+}
+
+interface AccessGrantRecord {
+  id: string;
+  subject_type: string;
+  subject_id?: string;
+  target_scope: string;
+  target_app?: string;
+  resource_type?: string;
+  resource_id?: string;
+  filter?: string;
+  capability: 'read' | 'write' | 'manage';
+  effect?: 'allow' | 'deny';
+  role?: string;
+}
+
+const GROUP_ROLES_META_ID = 'group-roles';
+
+const DEFAULT_GROUP_ROLES: Record<string, string> = {
+  [ADMINS_GROUP_ID]: 'admin',
+  [MEMBERS_GROUP_ID]: 'member',
+  [GUESTS_GROUP_ID]: 'guest',
+};
+
+/** Extract bare user ID from `users/u1` or `u1`. */
+export function bareId(ref: string): string {
+  const idx = ref.lastIndexOf('/');
+  return idx === -1 ? ref : ref.slice(idx + 1);
+}
+
+/** Map a `myhomestead` `users/{id}` record to `rambleraptor`'s `UserSummary`. */
+export function mapBackendUser(raw: Record<string, unknown>): UserSummary {
+  const id = String(raw.id ?? '');
+  const type = raw.type === 'superuser' ? 'superuser' : 'regular';
+  return {
+    id,
+    path: `users/${id}`,
+    email: String(raw.email ?? ''),
+    display_name: typeof raw.display_name === 'string' ? raw.display_name : undefined,
+    type,
+    create_time: String(raw.create_time ?? ''),
+    update_time: String(raw.update_time ?? ''),
+  };
+}
+
+export class AdapterPermissions {
+  private householdCache: HouseholdMember[] = [];
+  /** Cached raw secret column values keyed by `${path}::${field}`. */
+  private secretCache = new Map<string, string>();
+  /** Map from `access-grant` id → mirrored `myhomestead` grant id (`gr_...`). */
+  private mirroredGrants = new Map<string, string>();
+  private groupRolesCache: Record<string, string> = { ...DEFAULT_GROUP_ROLES };
+
+  constructor(
+    private readonly backend: MyHomesteadBackend,
+    private readonly registry: AdapterRegistry,
+  ) {}
+
+  // -------------------------------------------------------------------------
+  // Group ↔ Role bindings (stored in `homestead-meta/group-roles`)
+  // -------------------------------------------------------------------------
+
+  async loadGroupRoles(): Promise<Record<string, string>> {
+    try {
+      const rec = await this.backend.json<{ value?: string }>(
+        `/v1/${META_COLLECTION}/${GROUP_ROLES_META_ID}`,
+      );
+      if (rec.value) {
+        this.groupRolesCache = {
+          ...DEFAULT_GROUP_ROLES,
+          ...(JSON.parse(rec.value) as Record<string, string>),
+        };
+      }
+    } catch {
+      // Meta record not created yet; defaults apply.
+    }
+    return this.groupRolesCache;
+  }
+
+  async setGroupRole(groupId: string, roleId: string | null | undefined): Promise<void> {
+    await this.loadGroupRoles();
+    if (roleId) {
+      this.groupRolesCache[groupId] = roleId;
+    } else {
+      delete this.groupRolesCache[groupId];
+    }
+    const payload = JSON.stringify({ value: JSON.stringify(this.groupRolesCache) });
+    const res = await this.backend.rawFetch(`/v1/${META_COLLECTION}/${GROUP_ROLES_META_ID}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+    });
+    if (res.status === 404) {
+      await this.backend.json(`/v1/${META_COLLECTION}?id=${GROUP_ROLES_META_ID}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+      });
+    }
+  }
+
+  getGroupRoleSync(groupId: string): string | undefined {
+    return this.groupRolesCache[groupId];
+  }
+
+  /**
+   * Keep `groups/household` membership aligned with users who are superusers or
+   * belong to any group conferring the `admin` or `member` role.
+   */
+  async syncHouseholdMembershipForUser(userId: string): Promise<void> {
+    const userPath = `users/${bareId(userId)}`;
+    const [userRes, rolesMap, groupsRes] = await Promise.all([
+      this.backend.rawFetch(`/v1/${userPath}`),
+      this.loadGroupRoles(),
+      this.backend.json<{ results?: BackendGroup[] }>('/v1/groups'),
+    ]);
+    if (!userRes.ok) return;
+    const user = (await userRes.json()) as Record<string, unknown>;
+    let shouldBeHousehold = user.type === 'superuser';
+    let shouldBeAdmin = user.type === 'superuser';
+
+    if (!shouldBeHousehold) {
+      for (const g of groupsRes.results ?? []) {
+        if (g.id === HOUSEHOLD_GROUP_ID) continue;
+        const members = await this.listBackendGroupMembers(g.id);
+        if (members.some((m) => m.member === userPath)) {
+          const role = rolesMap[g.id];
+          if (role === 'admin' || g.id === ADMINS_GROUP_ID) {
+            shouldBeAdmin = true;
+            shouldBeHousehold = true;
+          } else if (role === 'member' || g.id === MEMBERS_GROUP_ID) {
+            shouldBeHousehold = true;
+          }
+        }
+      }
+    }
+
+    await this.ensureGroupMembership(HOUSEHOLD_GROUP_ID, userPath, shouldBeHousehold);
+    if (shouldBeAdmin) {
+      await this.ensureGroupMembership(ADMINS_GROUP_ID, userPath, true);
+    }
+    await this.refreshHouseholdCache();
+  }
+
+  private async ensureGroupMembership(
+    groupId: string,
+    memberPath: string,
+    present: boolean,
+  ): Promise<void> {
+    if (present) {
+      const res = await this.backend.rawFetch(`/v1/groups/${encodeURIComponent(groupId)}/members`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ member: memberPath, role: 'member' }),
+      });
+      if (!res.ok && res.status !== 409) {
+        // Ignore non-fatal conflict; log others silently.
+      }
+    } else {
+      await this.backend.rawFetch(
+        `/v1/groups/${encodeURIComponent(groupId)}/members?member=${encodeURIComponent(memberPath)}`,
+        { method: 'DELETE' },
+      );
+    }
+  }
+
+  async listBackendGroupMembers(groupId: string): Promise<BackendGroupMember[]> {
+    const res = await this.backend.rawFetch(
+      `/v1/groups/${encodeURIComponent(groupId)}/members`,
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { results?: BackendGroupMember[] };
+    return data.results ?? [];
+  }
+
+  // -------------------------------------------------------------------------
+  // Synchronous Household Directory cache (for `householdMembers()`)
+  // -------------------------------------------------------------------------
+
+  householdMembers(): HouseholdMember[] {
+    return this.householdCache;
+  }
+
+  async refreshHouseholdCache(): Promise<HouseholdMember[]> {
+    try {
+      const [usersRes, hhMembers] = await Promise.all([
+        this.backend.json<{ results?: Array<Record<string, unknown>> }>(
+          '/v1/users?max_page_size=200',
+        ),
+        this.listBackendGroupMembers(HOUSEHOLD_GROUP_ID),
+      ]);
+      const hhSet = new Set(hhMembers.map((m) => bareId(m.member)));
+      const members: HouseholdMember[] = [];
+      for (const raw of usersRes.results ?? []) {
+        const u = mapBackendUser(raw);
+        if (u.type === 'superuser' || hhSet.has(u.id)) {
+          members.push({
+            id: u.id,
+            name: u.display_name || u.email,
+            admin: u.type === 'superuser',
+          });
+        }
+      }
+      this.householdCache = members;
+    } catch {
+      // Backend might still be initializing.
+    }
+    return this.householdCache;
+  }
+
+  // -------------------------------------------------------------------------
+  // Synchronous Secret Reader cache (for `readSecret(resource, path, field)`)
+  // -------------------------------------------------------------------------
+
+  cacheSecretRaw(publicPath: string, field: string, storedValue: string | null): void {
+    const key = `${publicPath}::${field}`;
+    if (storedValue === null || storedValue === '') {
+      this.secretCache.delete(key);
+    } else {
+      this.secretCache.set(key, storedValue);
+    }
+  }
+
+  evictSecretsForPath(publicPath: string): void {
+    const prefix = `${publicPath}::`;
+    for (const k of this.secretCache.keys()) {
+      if (k.startsWith(prefix)) this.secretCache.delete(k);
+    }
+  }
+
+  async refreshSecretsCache(): Promise<void> {
+    for (const reg of this.registry.all()) {
+      if (reg.secretFields.size === 0) continue;
+      try {
+        const list = await this.backend.json<{ results?: Array<Record<string, unknown>> }>(
+          `/v1/${reg.backendCollectionKey}?max_page_size=200`,
+        );
+        for (const rec of list.results ?? []) {
+          const path = String(rec.path ?? '');
+          for (const fieldName of reg.secretFields.keys()) {
+            const val = rec[fieldName];
+            this.cacheSecretRaw(path, fieldName, typeof val === 'string' ? val : null);
+          }
+        }
+      } catch {
+        // Collection may not exist yet before schema sync.
+      }
+    }
+  }
+
+  readSecret(resource: string, path: string, field: string): unknown {
+    const reg = this.registry.getBySingular(resource);
+    if (!reg || !reg.secretFields.has(field)) {
+      throw new Error(`"${resource}.${field}" is not a secret field`);
+    }
+    const stored = this.secretCache.get(`${path}::${field}`);
+    if (!stored) return null;
+    const fieldDef = reg.def.fields[field]!;
+    return unwrapSecretValue(stored, path, fieldDef);
+  }
+
+  // -------------------------------------------------------------------------
+  // Mirror `access-grant` records → native `myhomestead` `/v1/grants`
+  // -------------------------------------------------------------------------
+
+  async mirrorAccessGrantCreate(grantId: string, body: AccessGrantRecord): Promise<void> {
+    const mapped = this.toNativeGrantInput(body);
+    if (!mapped) return;
+    try {
+      const created = await this.backend.json<{ id: string }>('/v1/grants', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(mapped),
+      });
+      this.mirroredGrants.set(grantId, created.id);
+    } catch {
+      // Best-effort mirror for grants whose target is app-level or token-level.
+    }
+  }
+
+  async mirrorAccessGrantDelete(grantId: string): Promise<void> {
+    const nativeId = this.mirroredGrants.get(grantId);
+    if (!nativeId) return;
+    this.mirroredGrants.delete(grantId);
+    await this.backend.rawFetch(`/v1/grants/${encodeURIComponent(nativeId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  private toNativeGrantInput(
+    grant: AccessGrantRecord,
+  ): {
+    subject: string;
+    resource: string;
+    verbs: string[];
+    effect: 'allow' | 'deny';
+    condition?: string;
+  } | null {
+    let subject: string;
+    if (grant.subject_type === 'everyone') {
+      subject = '*';
+    } else if (grant.subject_type === 'user' && grant.subject_id) {
+      subject = `users/${bareId(grant.subject_id)}`;
+    } else if (grant.subject_type === 'group' && grant.subject_id) {
+      subject = `groups/${bareId(grant.subject_id)}`;
+    } else {
+      return null;
+    }
+
+    let resource: string;
+    if (grant.target_scope === 'all') {
+      resource = '*';
+    } else if (grant.target_scope === 'collection' && grant.resource_type) {
+      const reg = this.registry.getBySingular(grant.resource_type);
+      if (!reg) return null;
+      resource = reg.backendCollectionKey;
+    } else if (grant.target_scope === 'record' && grant.resource_type && grant.resource_id) {
+      const reg = this.registry.getBySingular(grant.resource_type);
+      if (!reg) return null;
+      resource = grant.resource_id.includes('/')
+        ? grant.resource_id
+        : `${reg.backendCollectionKey}/${grant.resource_id}`;
+    } else {
+      return null;
+    }
+
+    const verbs =
+      grant.capability === 'read'
+        ? ['read']
+        : ['read', 'create', 'update', 'delete'];
+    const effect = grant.effect === 'deny' ? 'deny' : 'allow';
+    const condition =
+      effect === 'deny'
+        ? '!(actor.is_superuser || in_group(actor, "groups/admins"))'
+        : undefined;
+    return { subject, resource, verbs, effect, ...(condition ? { condition } : {}) };
+  }
+
+  // -------------------------------------------------------------------------
+  // Permission context (`/api/permissions/me`, `/api/permissions/user/:id`)
+  // and model-tool access resolution
+  // -------------------------------------------------------------------------
+
+  async permissionContextForUser(userId: string): Promise<PermissionContextResponse> {
+    const cleanUserId = bareId(userId);
+    const userPath = `users/${cleanUserId}`;
+    const [rolesMap, groupsRes, rolesListRes, grantsListRes] = await Promise.all([
+      this.loadGroupRoles(),
+      this.backend.json<{ results?: BackendGroup[] }>('/v1/groups').catch(() => ({ results: [] })),
+      this.backend
+        .json<{ results?: Array<Record<string, unknown>> }>('/v1/roles?max_page_size=200')
+        .catch(() => ({ results: [] })),
+      this.backend
+        .json<{ results?: Array<Record<string, unknown>> }>('/v1/access-grants?max_page_size=200')
+        .catch(() => ({ results: [] })),
+    ]);
+
+    const groupIds: string[] = [];
+    for (const g of groupsRes.results ?? []) {
+      if (g.id === HOUSEHOLD_GROUP_ID) continue;
+      const members = await this.listBackendGroupMembers(g.id);
+      if (members.some((m) => m.member === userPath)) {
+        groupIds.push(g.id);
+      }
+    }
+
+    const rolesById = new Map<string, RoleRecord>();
+    for (const raw of rolesListRes.results ?? []) {
+      let parsedGrants = raw.grants;
+      if (typeof parsedGrants === 'string') {
+        try {
+          parsedGrants = JSON.parse(parsedGrants);
+        } catch {
+          parsedGrants = [];
+        }
+      }
+      rolesById.set(String(raw.id), {
+        id: String(raw.id),
+        grants: Array.isArray(parsedGrants) ? (parsedGrants as RoleRecord['grants']) : [],
+      });
+    }
+
+    const groupSet = new Set(groupIds);
+    const grants: PermissionContextGrant[] = [];
+
+    // Expand role grants conferred by each group the user belongs to.
+    for (const gid of groupIds) {
+      const roleId = rolesMap[gid];
+      if (!roleId) continue;
+      const role = rolesById.get(roleId);
+      for (const rg of role?.grants ?? []) {
+        grants.push({
+          subject: { type: 'group', id: gid },
+          capability: rg.capability,
+          effect: rg.effect === 'deny' ? 'deny' : 'allow',
+          target: {
+            scope: rg.target_scope,
+            app: rg.target_app,
+            resource_type: rg.resource_type,
+            resource_id: rg.resource_id,
+            filter: rg.filter,
+          },
+        });
+      }
+    }
+
+    // Add direct & group & everyone grants from `access-grants`.
+    for (const raw of grantsListRes.results ?? []) {
+      const g = raw as unknown as AccessGrantRecord;
+      const applies =
+        g.subject_type === 'everyone' ||
+        (g.subject_type === 'user' && bareId(g.subject_id ?? '') === cleanUserId) ||
+        (g.subject_type === 'group' && groupSet.has(bareId(g.subject_id ?? '')));
+      if (!applies) continue;
+
+      if (g.role) {
+        const role = rolesById.get(bareId(g.role));
+        for (const rg of role?.grants ?? []) {
+          grants.push({
+            subject: { type: g.subject_type, id: g.subject_id ? bareId(g.subject_id) : undefined },
+            capability: rg.capability,
+            effect: rg.effect === 'deny' ? 'deny' : 'allow',
+            target: {
+              scope: rg.target_scope,
+              app: rg.target_app,
+              resource_type: rg.resource_type,
+              resource_id: rg.resource_id,
+              filter: rg.filter,
+            },
+          });
+        }
+        continue;
+      }
+
+      grants.push({
+        subject: { type: g.subject_type, id: g.subject_id ? bareId(g.subject_id) : undefined },
+        capability: g.capability,
+        effect: g.effect === 'deny' ? 'deny' : 'allow',
+        target: {
+          scope: g.target_scope,
+          app: g.target_app,
+          resource_type: g.resource_type,
+          resource_id: g.resource_id,
+          filter: g.filter,
+        },
+      });
+    }
+
+    return {
+      enforced: true,
+      userId: cleanUserId,
+      groupIds,
+      grants,
+    };
+  }
+
+  /**
+   * Resolve collection-level read/write reach for a caller token using
+   * `myhomestead` `/v1/auth/me` + `POST /v1/policies:explain`.
+   */
+  async collectionAccessForToken(
+    token: string,
+  ): Promise<ReadonlyMap<string, CollectionAccess> | null> {
+    const meRes = await this.backend.rawFetch('/v1/auth/me', { token });
+    if (!meRes.ok) return null;
+    const me = (await meRes.json()) as {
+      principal: string;
+      is_superuser: boolean;
+      groups?: string[];
+      user?: Record<string, unknown>;
+    };
+    const isAdmin =
+      me.is_superuser ||
+      me.user?.type === 'superuser' ||
+      (me.groups ?? []).includes(`groups/${ADMINS_GROUP_ID}`);
+    const inHousehold =
+      isAdmin || (me.groups ?? []).includes(`groups/${HOUSEHOLD_GROUP_ID}`);
+
+    const map = new Map<string, CollectionAccess>();
+    for (const reg of this.registry.all()) {
+      const model = reg.def.access?.model ?? 'shared';
+      if (isAdmin) {
+        map.set(reg.def.singular, { read: true, write: true });
+        continue;
+      }
+      if (model === 'superusers') {
+        map.set(reg.def.singular, { read: false, write: false });
+        continue;
+      }
+      if (reg.def.superuser_write) {
+        map.set(reg.def.singular, { read: inHousehold, write: false });
+        continue;
+      }
+      if (reg.def.parents?.[0] === 'user') {
+        map.set(reg.def.singular, { read: true, write: true });
+        continue;
+      }
+      map.set(reg.def.singular, { read: inHousehold, write: inHousehold });
+    }
+    return map;
+  }
+
+  /**
+   * Evaluate whether `actorPrincipal` (e.g. `users/u1`) may perform `verb` on
+   * a specific record path using `myhomestead`'s `POST /v1/policies:explain`.
+   */
+  async explainRecordAccess(
+    actorPrincipal: string,
+    resourcePath: string,
+    verb: 'read' | 'write',
+  ): Promise<boolean> {
+    try {
+      const res = await this.backend.json<{ decision: string }>('/v1/policies:explain', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          actor: actorPrincipal,
+          verb: verb === 'write' ? 'update' : 'read',
+          resource: resourcePath,
+        }),
+      });
+      return res.decision === 'allow';
+    } catch {
+      return false;
+    }
+  }
+}

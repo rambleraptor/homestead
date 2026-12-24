@@ -1,42 +1,33 @@
 /**
- * `GET /api/events` — Server-Sent Events stream of record changes.
+ * `GET /api/events` — Server-Sent Events stream of record changes, bridged
+ * directly from `myhomestead/homestead`'s `GET /v1/changes:stream`.
  *
- * Public API; the full contract lives in docs/guides/events.md. In short:
- *
- *   Authorization: Bearer <token>        (required — same tokens as /api/aep)
- *   Last-Event-ID: <id>                  (optional — resume after this event)
- *   ?resources=grocery,store             (optional — narrow to these singulars)
- *
- *   event: stream.ready                  first frame, no id
- *   data: {"version":1,"resumed":true,"last_event_id":"<epoch>.<seq>"}
- *
- *   id: <epoch>.<seq>
- *   event: resource.created | resource.updated | resource.deleted
- *   data: {"resource","path","id","actor","origin","update_time","record"?}
- *
- * `resumed: false` on a reconnect means events were missed and could not be
- * replayed; the client must refetch whatever it caches. Each event reaches
- * only callers allowed to read its record (see change-feed.ts). The token is
- * re-validated on every heartbeat, so logout or revocation ends the stream
- * within one interval.
+ * Because the upstream stream authenticates with the caller's own bearer token,
+ * `myhomestead` natively enforces per-subscriber visibility, field redaction,
+ * `Last-Event-ID` cursor resumption, and instant live revocation disconnect.
  */
 
 import { Hono } from 'hono';
-import type { ChangeFeed, FeedEvent, Subscriber } from '../change-feed';
-import type { User } from '../engine/types';
+import { transformReadRecord } from '../adapter/fields';
+import { mapBackendPathToPublic, type AdapterRegistry } from '../adapter/registry';
+import type { MyHomesteadBackend } from '../backend/process';
 
 export const EVENT_STREAM_VERSION = 1;
-
-/** Comment-line keepalive so proxies don't reap an idle stream. */
 export const HEARTBEAT_MS = 25_000;
-
-/** Upper bound on `?resources=` entries — a filter, not a query language. */
 const MAX_RESOURCE_FILTERS = 100;
 
-export type TokenAuthenticator = (token: string) => Promise<User | null>;
-
-export interface EventsRouteOptions {
-  heartbeatMs?: number;
+export interface FeedEvent {
+  id: string;
+  type: 'resource.created' | 'resource.updated' | 'resource.deleted';
+  data: {
+    resource: string;
+    path: string;
+    id: string;
+    actor?: string;
+    origin?: string;
+    update_time: string;
+    record?: Record<string, unknown>;
+  };
 }
 
 function bearerToken(req: Request): string {
@@ -59,78 +50,141 @@ export function frameEvent(event: FeedEvent): string {
   return `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`;
 }
 
+export interface ChangeFeedTracker {
+  /** Number of currently connected `/api/events` SSE clients. */
+  size(): number;
+  /** Abort all open upstream `/v1/changes:stream` connections cleanly. */
+  closeAll(): void;
+}
+
 export function makeEventsRoute(
-  feed: ChangeFeed,
-  authenticate: TokenAuthenticator,
-  opts: EventsRouteOptions = {},
-): Hono {
-  const heartbeatMs = opts.heartbeatMs ?? HEARTBEAT_MS;
+  backend: MyHomesteadBackend,
+  registry: AdapterRegistry,
+): { app: Hono; tracker: ChangeFeedTracker } {
   const app = new Hono();
+  const active = new Set<AbortController>();
+
+  const tracker: ChangeFeedTracker = {
+    size: () => active.size,
+    closeAll: () => {
+      for (const ctrl of [...active]) {
+        ctrl.abort();
+      }
+      active.clear();
+    },
+  };
 
   app.get('/', async (c) => {
     const token = bearerToken(c.req.raw);
-    const caller = token ? await authenticate(token) : null;
-    if (!caller) {
+    if (!token) {
       return c.json({ error: { code: 401, message: 'missing or invalid bearer token' } }, 401);
     }
+
     const resources = resourceFilter(c.req.query('resources'));
     const lastEventId = c.req.header('last-event-id') ?? null;
 
+    // Build upstream `/v1/changes:stream` query parameters.
+    const qs = new URLSearchParams();
+    if (resources && resources.size > 0) {
+      const colls: string[] = [];
+      for (const singular of resources) {
+        const reg = registry.getBySingular(singular);
+        if (reg) colls.push(reg.backendCollectionKey);
+      }
+      if (colls.length > 0) qs.set('collections', colls.join(','));
+    }
+    if (lastEventId) {
+      qs.set('since', lastEventId);
+    }
+
+    const abort = new AbortController();
+    const onClientAbort = () => abort.abort();
+    c.req.raw.signal?.addEventListener('abort', onClientAbort, { once: true });
+
+    const upstreamHeaders: Record<string, string> = {
+      Accept: 'text/event-stream',
+    };
+    if (lastEventId) upstreamHeaders['Last-Event-ID'] = lastEventId;
+
+    let upstream: Response;
+    try {
+      upstream = await backend.rawFetch(
+        `/v1/changes:stream${qs.toString() ? `?${qs.toString()}` : ''}`,
+        {
+          method: 'GET',
+          token,
+          headers: upstreamHeaders,
+          signal: abort.signal,
+        },
+      );
+    } catch {
+      c.req.raw.signal?.removeEventListener('abort', onClientAbort);
+      return new Response(null, { status: 499 });
+    }
+
+    if (!upstream.ok || !upstream.body) {
+      c.req.raw.signal?.removeEventListener('abort', onClientAbort);
+      return c.json(
+        { error: { code: upstream.status, message: 'unable to open event stream' } },
+        upstream.status === 401 ? 401 : 502,
+      );
+    }
+
+    active.add(abort);
+    const cleanup = () => {
+      active.delete(abort);
+      c.req.raw.signal?.removeEventListener('abort', onClientAbort);
+    };
+
+    const upstreamReader = upstream.body.getReader();
+    const decoder = new TextDecoder();
     const encoder = new TextEncoder();
-    let cleanup = () => {};
 
     const body = new ReadableStream<Uint8Array>({
-      start(controller) {
+      async start(controller) {
+        let buffer = '';
         let closed = false;
         const write = (chunk: string) => {
           if (closed) return;
           try {
             controller.enqueue(encoder.encode(chunk));
           } catch {
-            cleanup();
+            closed = true;
+            abort.abort();
           }
         };
 
-        const subscriber: Subscriber = {
-          caller,
-          resources,
-          send: (event) => write(frameEvent(event)),
-        };
-        const subscription = feed.subscribe(subscriber, lastEventId);
+        try {
+          while (!closed) {
+            const { value, done } = await upstreamReader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
 
-        const end = () => {
+            // Split complete SSE frames separated by blank lines.
+            let sepIdx: number;
+            while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
+              const rawFrame = buffer.slice(0, sepIdx);
+              buffer = buffer.slice(sepIdx + 2);
+              const translated = translateUpstreamFrame(rawFrame, registry, resources, Boolean(lastEventId));
+              if (translated) write(translated);
+            }
+          }
+        } catch {
+          // Upstream closed or client disconnected.
+        } finally {
+          closed = true;
           cleanup();
           try {
             controller.close();
           } catch {
-            // already closed by the client
+            // already closed
           }
-        };
-
-        const heartbeat = setInterval(() => {
-          void authenticate(token).then((still) => {
-            if (!still || !subscription.updateCaller(still)) return end();
-            write(': keepalive\n\n');
-          }, end);
-        }, heartbeatMs);
-
-        cleanup = () => {
-          if (closed) return;
-          closed = true;
-          clearInterval(heartbeat);
-          subscription.close();
-        };
-
-        const ready = {
-          version: EVENT_STREAM_VERSION,
-          resumed: subscription.resumed,
-          last_event_id: subscription.headId,
-        };
-        write(`retry: 5000\nevent: stream.ready\ndata: ${JSON.stringify(ready)}\n\n`);
-        for (const event of subscription.replay) write(frameEvent(event));
+        }
       },
       cancel() {
+        abort.abort();
         cleanup();
+        void upstreamReader.cancel().catch(() => {});
       },
     });
 
@@ -139,11 +193,100 @@ export function makeEventsRoute(
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
-        // Disable proxy buffering (nginx) so events arrive as they're sent.
         'X-Accel-Buffering': 'no',
       },
     });
   });
 
-  return app;
+  return { app, tracker };
+}
+
+function translateUpstreamFrame(
+  rawFrame: string,
+  registry: AdapterRegistry,
+  resourceFilterSet: Set<string> | null,
+  hadLastEventId: boolean,
+): string | null {
+  let eventName = '';
+  let eventId = '';
+  const dataLines: string[] = [];
+  for (const line of rawFrame.split(/\r?\n/)) {
+    if (!line || line.startsWith(':')) continue;
+    if (line.startsWith('event:')) eventName = line.slice(6).trim();
+    else if (line.startsWith('id:')) eventId = line.slice(3).trim();
+    else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+  }
+  if (dataLines.length === 0) return null;
+  const rawData = dataLines.join('\n');
+
+  if (eventName === 'ready') {
+    let cursor = eventId || '0';
+    try {
+      const parsed = JSON.parse(rawData) as { cursor?: string | number };
+      if (parsed.cursor !== undefined) cursor = String(parsed.cursor);
+    } catch {
+      // ignore
+    }
+    const ready = {
+      version: EVENT_STREAM_VERSION,
+      resumed: hadLastEventId,
+      last_event_id: cursor,
+    };
+    return `retry: 5000\nevent: stream.ready\ndata: ${JSON.stringify(ready)}\n\n`;
+  }
+
+  if (eventName !== 'upsert' && eventName !== 'remove') {
+    return null;
+  }
+
+  let payload: {
+    op?: string;
+    path?: string;
+    time?: string;
+    cursor?: string | number;
+    record?: Record<string, unknown>;
+  };
+  try {
+    payload = JSON.parse(rawData) as typeof payload;
+  } catch {
+    return null;
+  }
+
+  const backendPath = payload.path ?? '';
+  if (!backendPath) return null;
+  const publicPath = mapBackendPathToPublic(backendPath);
+  const resolved = registry.resolvePath(`/${publicPath}`);
+  const reg = resolved?.resource;
+  if (!reg) return null;
+  if (resourceFilterSet && !resourceFilterSet.has(reg.def.singular)) return null;
+
+  const cursorId = String(payload.cursor ?? eventId ?? '');
+  const record =
+    payload.record && eventName === 'upsert'
+      ? transformReadRecord(reg, payload.record)
+      : undefined;
+
+  const isCreate =
+    eventName === 'upsert' &&
+    record &&
+    record.create_time &&
+    record.create_time === record.update_time;
+  const type: FeedEvent['type'] =
+    eventName === 'remove'
+      ? 'resource.deleted'
+      : isCreate
+        ? 'resource.created'
+        : 'resource.updated';
+
+  return frameEvent({
+    id: cursorId,
+    type,
+    data: {
+      resource: reg.def.singular,
+      path: publicPath,
+      id: resolved.recordId ?? String(record?.id ?? ''),
+      update_time: String(record?.update_time ?? payload.time ?? new Date().toISOString()),
+      ...(record ? { record } : {}),
+    },
+  });
 }

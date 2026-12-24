@@ -16,7 +16,46 @@
 
 import type { ResourceCustomMethod } from '@rambleraptor/homestead-core/resources/types';
 import { takesUploads } from '@rambleraptor/homestead-core/resources/custom-methods/schema';
-import { errResp } from '../engine/openapi';
+
+const STATUS_TITLES: Record<number, string> = {
+  400: 'Bad Request',
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  404: 'Not Found',
+  409: 'Conflict',
+  412: 'Precondition Failed',
+  500: 'Internal Server Error',
+};
+
+function errResp(code: number, description: string, example?: string) {
+  const title = STATUS_TITLES[code] ?? 'Error';
+  const detail = example ?? description;
+  return {
+    description,
+    content: {
+      'application/json': {
+        schema: {
+          type: 'object',
+          required: ['type', 'title', 'status', 'detail', 'error'],
+          properties: {
+            type: { type: 'string' },
+            title: { type: 'string' },
+            status: { type: 'integer', example: code },
+            detail: { type: 'string', ...(example ? { example } : {}) },
+            error: { type: 'string' },
+          },
+        },
+        example: {
+          type: 'about:blank',
+          title,
+          status: code,
+          detail,
+          error: detail,
+        },
+      },
+    },
+  };
+}
 
 interface OpenApiDoc {
   paths: Record<string, unknown>;

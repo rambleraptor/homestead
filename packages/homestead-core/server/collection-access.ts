@@ -92,13 +92,13 @@ export async function canUseRecord(
   return recordResolver ? recordResolver(token, resource, path, verb) : false;
 }
 
-/** Whether the user with this id may `verb` one record: `Engine.userRecordAllows`. */
+/** Whether the user with this id may `verb` one record. */
 export type UserRecordAccessResolver = (
   userId: string,
   resource: string,
   path: string,
   verb: 'read' | 'write',
-) => boolean;
+) => boolean | Promise<boolean>;
 
 let userRecordResolver: UserRecordAccessResolver | null = null;
 
