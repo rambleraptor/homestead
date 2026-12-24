@@ -103,20 +103,29 @@ export function resolveMyHomesteadBinary(explicit?: string): string {
   if (fromEnv && existsSync(fromEnv)) return fromEnv;
 
   const here = dirname(fileURLToPath(import.meta.url));
-  // packages/homestead-server/src/backend -> repo root -> parent org dir -> myhomestead/homestead
+  // packages/homestead-server/src/backend -> repo root -> sibling myhomestead/homestead
   const repoRoot = resolve(here, '../../../..');
   const candidates = [
     resolve(repoRoot, '../../myhomestead/homestead/target/release/homestead'),
     resolve(repoRoot, '../../myhomestead/homestead/target/debug/homestead'),
     resolve(process.cwd(), '../myhomestead/homestead/target/release/homestead'),
     resolve(process.cwd(), '../myhomestead/homestead/target/debug/homestead'),
-    '/home/antigravity/myhomestead/homestead/target/release/homestead',
-    '/home/antigravity/myhomestead/homestead/target/debug/homestead',
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
   }
-  return 'homestead';
+
+  // Search PATH for `myhomestead` or `homestead`, skipping `node_modules/.bin`
+  // where `@rambleraptor/homestead-cli`'s own `homestead` bin shim lives.
+  const pathDirs = (process.env.PATH ?? '').split(':').filter(Boolean);
+  for (const name of ['myhomestead', 'homestead']) {
+    for (const dir of pathDirs) {
+      if (dir.includes('node_modules/.bin')) continue;
+      const full = join(dir, name);
+      if (existsSync(full)) return full;
+    }
+  }
+  return 'myhomestead';
 }
 
 function loadOrCreateServiceCreds(

@@ -24,6 +24,7 @@ export interface FeedEvent {
     path: string;
     id: string;
     actor?: string;
+    actor_name?: string;
     origin?: string;
     update_time: string;
     record?: Record<string, unknown>;
@@ -57,9 +58,16 @@ export interface ChangeFeedTracker {
   closeAll(): void;
 }
 
+export interface RecentWriteMeta {
+  actor?: string;
+  actorName?: string;
+  origin?: string;
+}
+
 export function makeEventsRoute(
   backend: MyHomesteadBackend,
   registry: AdapterRegistry,
+  lookupWriteMeta?: (publicPath: string) => RecentWriteMeta | undefined,
 ): { app: Hono; tracker: ChangeFeedTracker } {
   const app = new Hono();
   const active = new Set<AbortController>();
@@ -165,7 +173,13 @@ export function makeEventsRoute(
             while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
               const rawFrame = buffer.slice(0, sepIdx);
               buffer = buffer.slice(sepIdx + 2);
-              const translated = translateUpstreamFrame(rawFrame, registry, resources, Boolean(lastEventId));
+              const translated = translateUpstreamFrame(
+                rawFrame,
+                registry,
+                resources,
+                Boolean(lastEventId),
+                lookupWriteMeta,
+              );
               if (translated) write(translated);
             }
           }
@@ -206,6 +220,7 @@ function translateUpstreamFrame(
   registry: AdapterRegistry,
   resourceFilterSet: Set<string> | null,
   hadLastEventId: boolean,
+  lookupWriteMeta?: (publicPath: string) => RecentWriteMeta | undefined,
 ): string | null {
   let eventName = '';
   let eventId = '';
@@ -244,6 +259,7 @@ function translateUpstreamFrame(
     path?: string;
     time?: string;
     cursor?: string | number;
+    actor?: string;
     record?: Record<string, unknown>;
   };
   try {
@@ -268,15 +284,23 @@ function translateUpstreamFrame(
 
   const isCreate =
     eventName === 'upsert' &&
-    record &&
-    record.create_time &&
-    record.create_time === record.update_time;
+    (payload.record?.etag === '"r1"' ||
+      Boolean(record && record.create_time && record.create_time === record.update_time));
   const type: FeedEvent['type'] =
     eventName === 'remove'
       ? 'resource.deleted'
       : isCreate
         ? 'resource.created'
         : 'resource.updated';
+
+  const meta = lookupWriteMeta?.(publicPath);
+  const rawActor = meta?.actor ?? payload.actor;
+  const actor =
+    typeof rawActor === 'string' && rawActor
+      ? rawActor.includes('/')
+        ? rawActor
+        : `users/${rawActor}`
+      : undefined;
 
   return frameEvent({
     id: cursorId,
@@ -285,6 +309,9 @@ function translateUpstreamFrame(
       resource: reg.def.singular,
       path: publicPath,
       id: resolved.recordId ?? String(record?.id ?? ''),
+      ...(actor ? { actor } : {}),
+      ...(meta?.actorName ? { actor_name: meta.actorName } : {}),
+      ...(meta?.origin ? { origin: meta.origin } : {}),
       update_time: String(record?.update_time ?? payload.time ?? new Date().toISOString()),
       ...(record ? { record } : {}),
     },

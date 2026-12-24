@@ -11,14 +11,26 @@ import { randomBytes } from 'node:crypto';
 
 const ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789';
 
-/** Generate an AEP-122 compliant ID starting with `prefix` (default `'r'`). */
+let lastIdMs = 0;
+let lastIdSeq = 0;
+
+/** Generate a lexicographically time-ordered, AEP-122 compliant ID starting with `prefix` (default `'r'`). */
 export function generateId(prefix = 'r'): string {
-  const bytes = randomBytes(12);
-  let out = prefix;
-  for (let i = 0; i < bytes.length; i++) {
-    out += ALPHABET[bytes[i]! % ALPHABET.length];
+  const now = Date.now();
+  if (now === lastIdMs) {
+    lastIdSeq += 1;
+  } else {
+    lastIdMs = now;
+    lastIdSeq = 0;
   }
-  return out;
+  const timePart = now.toString(36).padStart(9, '0');
+  const seqPart = lastIdSeq.toString(36).padStart(3, '0');
+  const bytes = randomBytes(4);
+  let rand = '';
+  for (let i = 0; i < bytes.length; i++) {
+    rand += ALPHABET[bytes[i]! % ALPHABET.length];
+  }
+  return `${prefix}${timePart}${seqPart}${rand}`;
 }
 
 /** Generate a 256-bit URL-safe random secret/token. */

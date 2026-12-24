@@ -575,7 +575,32 @@ export async function prepareWritePayload(
     // JSON-encoded complex fields (objects, variants, top-level files, nested-file arrays).
     if (reg.jsonEncodedFields.has(name)) {
       if (value === undefined) continue;
-      out[backendKey] = value === null ? null : JSON.stringify(value);
+      if (
+        mode === 'update' &&
+        value !== null &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        !reg.topLevelFileFields.has(name)
+      ) {
+        let baseObj: Record<string, unknown> = {};
+        const prevRaw = existing?.[backendKey] ?? existing?.[name];
+        if (typeof prevRaw === 'string' && prevRaw !== '') {
+          try {
+            const parsed = JSON.parse(prevRaw) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              baseObj = parsed as Record<string, unknown>;
+            }
+          } catch {
+            // ignore
+          }
+        } else if (prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw)) {
+          baseObj = prevRaw as Record<string, unknown>;
+        }
+        const merged = applyJsonMergePatch(baseObj, value as Record<string, unknown>);
+        out[backendKey] = JSON.stringify(merged);
+      } else {
+        out[backendKey] = value === null ? null : JSON.stringify(value);
+      }
       continue;
     }
 
@@ -585,6 +610,50 @@ export async function prepareWritePayload(
   }
 
   return out;
+}
+
+/** RFC 7396 JSON Merge Patch: `null` deletes a key, objects merge recursively. */
+function applyJsonMergePatch(
+  target: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...target };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) {
+      delete out[k];
+    } else if (typeof v === 'object' && !Array.isArray(v)) {
+      const prev = out[k];
+      out[k] = applyJsonMergePatch(
+        prev && typeof prev === 'object' && !Array.isArray(prev)
+          ? (prev as Record<string, unknown>)
+          : {},
+        v as Record<string, unknown>,
+      );
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+/**
+ * Append revision fractional seconds to `update_time` when `etag` revision > 1
+ * so two writes within the same second produce distinct `If-Match` versions
+ * while keeping `create_time === update_time` on initial create (`r1`).
+ */
+export function versionedUpdateTime(raw: Record<string, unknown>): string | undefined {
+  const ut = typeof raw.update_time === 'string' ? raw.update_time : undefined;
+  if (!ut) return undefined;
+  const etag = typeof raw.etag === 'string' ? raw.etag.replace(/^W\//, '').replace(/^"|"$/g, '') : '';
+  const revMatch = /^r(\d+)$/.exec(etag);
+  if (revMatch) {
+    const rev = Number(revMatch[1]);
+    if (rev > 1 && ut.endsWith('Z') && !ut.includes('.')) {
+      const ms = String(rev % 1000).padStart(3, '0');
+      return `${ut.slice(0, -1)}.${ms}Z`;
+    }
+  }
+  return ut;
 }
 
 /**
@@ -601,6 +670,8 @@ export function transformReadRecord(
   raw: Record<string, unknown>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...raw };
+  const vUpdate = versionedUpdateTime(raw);
+  if (vUpdate) out.update_time = vUpdate;
   if (BACKEND_CREATED_BY_FIELD in out) {
     out.created_by = out[BACKEND_CREATED_BY_FIELD];
     delete out[BACKEND_CREATED_BY_FIELD];

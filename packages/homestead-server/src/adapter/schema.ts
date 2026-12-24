@@ -478,56 +478,94 @@ function specsEquivalent(a: MyHomesteadCollectionSpec, b: MyHomesteadCollectionS
   );
 }
 
-/**
- * Build a `ResourceDefinition` for the dynamic `app-flags` singleton from
- * declared app flags.
- */
-export function buildAppFlagsResourceDef(
-  defs: Array<{ appId: string; key: string; type: 'boolean' | 'string' | 'number'; description?: string }>,
-): ResourceDefinition {
+import {
+  buildResourceSchema as buildAppFlagsJsonSchema,
+  type AppFlagDefs,
+} from '@rambleraptor/homestead-core/settings/flags';
+import {
+  buildSchemaProperties as buildUserSettingSchemaProperties,
+  type UserSettingDefs,
+} from '@rambleraptor/homestead-core/user-settings/settings';
+
+const USER_PREFERENCE_STATIC_FIELDS: Record<string, FieldDef> = {
+  map_provider: {
+    type: 'string',
+    description: 'Legacy field. Replaced by people__map_provider.',
+  },
+  dashboard_widget_order: {
+    type: 'string',
+    description:
+      "JSON-encoded array of dashboard widget ids in the user's preferred display order. Widgets not listed fall back to their app-declared order.",
+  },
+  dashboard_hidden_widgets: {
+    type: 'string',
+    description: 'JSON-encoded array of dashboard widget ids the user has hidden.',
+  },
+  sidebar_pinned_apps: {
+    type: 'string',
+    description:
+      'JSON-encoded array of app ids the user has pinned to their sidebar over the household default.',
+  },
+  sidebar_unpinned_apps: {
+    type: 'string',
+    description:
+      'JSON-encoded array of app ids the user has unpinned from their sidebar over the household default.',
+  },
+};
+
+function jsonPropsToFieldDefs(
+  props: Record<string, Record<string, unknown>>,
+): Record<string, FieldDef> {
   const fields: Record<string, FieldDef> = {};
-  for (const def of defs) {
-    const col = `${def.appId.replace(/-/g, '_')}__${def.key}`;
-    fields[col] = {
-      type: def.type,
-      description: def.description,
-    };
-    fields[`${col}__audience`] = {
-      type: 'string',
-      description: `Audience for ${col}`,
+  for (const [name, prop] of Object.entries(props)) {
+    const rawType = prop.type;
+    const type: FieldDef['type'] =
+      rawType === 'number'
+        ? 'number'
+        : rawType === 'integer'
+          ? 'integer'
+          : rawType === 'boolean'
+            ? 'boolean'
+            : 'string';
+    fields[name] = {
+      type,
+      description: typeof prop.description === 'string' ? prop.description : undefined,
     };
   }
+  return fields;
+}
+
+/**
+ * Build a `ResourceDefinition` for the dynamic `app-flags` singleton from
+ * declared app flags using `homestead-core`'s canonical schema builder.
+ */
+export function buildAppFlagsResourceDef(defs: AppFlagDefs): ResourceDefinition {
+  const { properties } = buildAppFlagsJsonSchema(defs);
   return {
     singular: 'app-flag',
     plural: 'app-flags',
     description: 'Household-wide feature flags.',
     user_settable_create: true,
     superuser_write: true,
-    fields,
+    fields: jsonPropsToFieldDefs(properties),
   };
 }
 
 /**
  * Build a `ResourceDefinition` for the dynamic `user-preference` resource from
- * declared user settings.
+ * declared user settings plus static dashboard/sidebar preference fields.
  */
-export function buildUserSettingsResourceDef(
-  defs: Array<{ appId: string; key: string; type: 'boolean' | 'string' | 'number'; description?: string }>,
-): ResourceDefinition {
-  const fields: Record<string, FieldDef> = {};
-  for (const def of defs) {
-    const col = `${def.appId.replace(/-/g, '_')}__${def.key}`;
-    fields[col] = {
-      type: def.type,
-      description: def.description,
-    };
-  }
+export function buildUserSettingsResourceDef(defs: UserSettingDefs): ResourceDefinition {
+  const dynamicProps = buildUserSettingSchemaProperties(defs);
   return {
     singular: 'user-preference',
     plural: 'preferences',
     description: 'Per-user application preferences.',
     user_settable_create: true,
     parents: ['user'],
-    fields,
+    fields: {
+      ...USER_PREFERENCE_STATIC_FIELDS,
+      ...jsonPropsToFieldDefs(dynamicProps),
+    },
   };
 }

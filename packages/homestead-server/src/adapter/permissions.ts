@@ -539,7 +539,7 @@ export class AdapterPermissions {
 
   /**
    * Resolve collection-level read/write reach for a caller token using
-   * `myhomestead` `/v1/auth/me` + `POST /v1/policies:explain`.
+   * `myhomestead` `/v1/auth/me`, attenuated token scopes, roles, and `access-grants`.
    */
   async collectionAccessForToken(
     token: string,
@@ -548,44 +548,111 @@ export class AdapterPermissions {
     if (!meRes.ok) return null;
     const me = (await meRes.json()) as {
       principal: string;
+      acting_for?: string;
+      acting_for_role?: string;
       is_superuser: boolean;
       groups?: string[];
+      scopes?: string[];
       user?: Record<string, unknown>;
     };
+    const effectivePrincipal =
+      typeof me.acting_for === 'string' && me.acting_for ? me.acting_for : me.principal;
     const isAdmin =
       me.is_superuser ||
+      me.acting_for_role === 'admin' ||
       me.user?.type === 'superuser' ||
       (me.groups ?? []).includes(`groups/${ADMINS_GROUP_ID}`);
-    const inHousehold =
-      isAdmin || (me.groups ?? []).includes(`groups/${HOUSEHOLD_GROUP_ID}`);
+
+    const userId = bareId(effectivePrincipal);
+    const ctx = isAdmin ? null : await this.permissionContextForUser(userId);
+    const tokenScopes = Array.isArray(me.scopes) && me.scopes.length > 0 ? me.scopes : null;
+
+    const scopeAllows = (backendColl: string, level: 'read' | 'write'): boolean => {
+      if (!tokenScopes) return true;
+      for (const s of tokenScopes) {
+        const [pat, perm] = s.split(':');
+        if (!pat || !perm) continue;
+        const permOk = level === 'read' ? perm === 'read' || perm === 'write' : perm === 'write';
+        if (!permOk) continue;
+        if (pat === '*' || pat === backendColl || (pat.endsWith('/*') && backendColl.startsWith(pat.slice(0, -1)))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const grantMatch = (
+      singular: string,
+      parents: readonly string[],
+      need: 'read' | 'write',
+    ): { allowed: boolean; denied: boolean } => {
+      let allowed = false;
+      let denied = false;
+      for (const g of ctx?.grants ?? []) {
+        if (g.target.scope === 'record') continue;
+        if (
+          g.target.scope === 'collection' &&
+          g.target.resource_type !== singular &&
+          !(g.target.resource_type && parents.includes(g.target.resource_type))
+        ) {
+          continue;
+        }
+        const capMatches =
+          need === 'read'
+            ? g.capability === 'read' || g.capability === 'write' || g.capability === 'manage'
+            : g.capability === 'write' || g.capability === 'manage';
+        if (!capMatches) continue;
+        if (g.effect === 'deny') denied = true;
+        else allowed = true;
+      }
+      return { allowed, denied };
+    };
 
     const map = new Map<string, CollectionAccess>();
     for (const reg of this.registry.all()) {
+      const singular = reg.def.singular;
+      const parents = reg.def.parents ?? [];
       const model = reg.def.access?.model ?? 'shared';
       if (isAdmin) {
-        map.set(reg.def.singular, { read: true, write: true });
+        map.set(singular, {
+          read: scopeAllows(reg.backendCollectionKey, 'read'),
+          write: scopeAllows(reg.backendCollectionKey, 'write'),
+        });
         continue;
       }
+
+      const r = grantMatch(singular, parents, 'read');
+      const w = grantMatch(singular, parents, 'write');
+
+      let canRead: boolean;
+      let canWrite: boolean;
       if (model === 'superusers') {
-        map.set(reg.def.singular, { read: false, write: false });
-        continue;
+        canRead = r.allowed && !r.denied;
+        canWrite = false;
+      } else if (reg.def.superuser_write) {
+        canRead = r.allowed && !r.denied;
+        canWrite = false;
+      } else if (parents[0] === 'user') {
+        canRead = !r.denied;
+        canWrite = !w.denied;
+      } else {
+        canRead = r.allowed && !r.denied;
+        canWrite = w.allowed && !w.denied;
       }
-      if (reg.def.superuser_write) {
-        map.set(reg.def.singular, { read: inHousehold, write: false });
-        continue;
-      }
-      if (reg.def.parents?.[0] === 'user') {
-        map.set(reg.def.singular, { read: true, write: true });
-        continue;
-      }
-      map.set(reg.def.singular, { read: inHousehold, write: inHousehold });
+
+      map.set(singular, {
+        read: canRead && scopeAllows(reg.backendCollectionKey, 'read'),
+        write: canWrite && scopeAllows(reg.backendCollectionKey, 'write'),
+      });
     }
     return map;
   }
 
   /**
    * Evaluate whether `actorPrincipal` (e.g. `users/u1`) may perform `verb` on
-   * a specific record path using `myhomestead`'s `POST /v1/policies:explain`.
+   * a specific record path using `myhomestead`'s `POST /v1/policies:explain`,
+   * falling back to explicit `access-grants` for `superuser_write` / `superusers`
+   * capability checks (e.g. MCP server tool execution under a `write` share).
    */
   async explainRecordAccess(
     actorPrincipal: string,
@@ -602,9 +669,39 @@ export class AdapterPermissions {
           resource: resourcePath,
         }),
       });
-      return res.decision === 'allow';
+      if (res.decision === 'allow') return true;
     } catch {
-      return false;
+      // fall through
     }
+
+    // For `superuser_write` / `superusers` resources (such as `mcp-servers`),
+    // `myhomestead`'s `update` policy keeps mutations admin-only, while an
+    // explicit `write`/`manage` grant in `access-grants` authorizes record-level
+    // actions (like invoking `allow`/`ask` MCP tools).
+    if (verb === 'write') {
+      const cleanPath = resourcePath.replace(/^\/+/, '');
+      const resolved = this.registry.resolvePath(`/${cleanPath}`);
+      const reg = resolved?.resource;
+      if (reg && (reg.def.access?.model === 'superusers' || reg.def.superuser_write)) {
+        const ctx = await this.permissionContextForUser(bareId(actorPrincipal));
+        let allowed = false;
+        let denied = false;
+        for (const g of ctx.grants) {
+          if (g.capability !== 'write' && g.capability !== 'manage') continue;
+          const matchesTarget =
+            g.target.scope === 'all' ||
+            (g.target.scope === 'collection' && g.target.resource_type === reg.def.singular) ||
+            (g.target.scope === 'record' &&
+              g.target.resource_type === reg.def.singular &&
+              (g.target.resource_id === resolved.recordId || g.target.resource_id === cleanPath));
+          if (!matchesTarget) continue;
+          if (g.effect === 'deny') denied = true;
+          else allowed = true;
+        }
+        return allowed && !denied;
+      }
+    }
+
+    return false;
   }
 }

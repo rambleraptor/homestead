@@ -75,6 +75,7 @@ export async function bootHomestead(): Promise<Harness> {
   await app.permissions.refreshHouseholdCache();
   await app.permissions.refreshSecretsCache();
   setActiveHandler(app.fetch);
+  await app.syncWorker.start?.(template.workerToken ?? undefined);
 
   document.body.innerHTML = '';
   let root: Root | null = null;

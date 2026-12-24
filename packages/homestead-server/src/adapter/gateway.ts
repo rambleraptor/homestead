@@ -43,6 +43,7 @@ import {
   prepareWritePayload,
   transformReadRecord,
   translateFilterFields,
+  versionedUpdateTime,
 } from './fields';
 import { filterRecordsLocally, needsLocalFilter } from './filter';
 import {
@@ -119,6 +120,11 @@ export class MyHomesteadAdapter {
   readonly registry: AdapterRegistry;
   readonly permissions: AdapterPermissions;
   private onRecordChanged?: AepAdapterDeps['onRecordChanged'];
+  private readonly inFlightWrites = new Set<Promise<unknown>>();
+  private readonly recentWrites = new Map<
+    string,
+    { actor?: string; actorName?: string; origin?: string; at: number }
+  >();
 
   constructor(deps: AepAdapterDeps) {
     this.backend = deps.backend;
@@ -129,6 +135,33 @@ export class MyHomesteadAdapter {
 
   setChangeObserver(fn: AepAdapterDeps['onRecordChanged']): void {
     this.onRecordChanged = fn;
+  }
+
+  recordRecentWrite(
+    publicPath: string,
+    actor?: string,
+    actorName?: string,
+    origin?: string,
+  ): void {
+    const now = Date.now();
+    this.recentWrites.set(publicPath, { actor, actorName, origin, at: now });
+    if (this.recentWrites.size > 500) {
+      for (const [k, v] of this.recentWrites) {
+        if (now - v.at > 30_000) this.recentWrites.delete(k);
+      }
+    }
+  }
+
+  lookupRecentWrite(
+    publicPath: string,
+  ): { actor?: string; actorName?: string; origin?: string } | undefined {
+    const entry = this.recentWrites.get(publicPath);
+    if (!entry) return undefined;
+    if (Date.now() - entry.at > 30_000) {
+      this.recentWrites.delete(publicPath);
+      return undefined;
+    }
+    return { actor: entry.actor, actorName: entry.actorName, origin: entry.origin };
   }
 
   /** Authenticate a bearer token against `myhomestead` `/v1/auth/me`. */
@@ -145,6 +178,8 @@ export class MyHomesteadAdapter {
     const me = (await res.json()) as {
       kind: string;
       principal: string;
+      acting_for?: string;
+      acting_for_role?: string;
       is_superuser: boolean;
       groups?: string[];
       user?: Record<string, unknown>;
@@ -156,18 +191,30 @@ export class MyHomesteadAdapter {
         update_time?: string;
       };
     };
-    if (me.user) {
-      const user = mapBackendUser(me.user);
+    const effectivePrincipal =
+      typeof me.acting_for === 'string' && me.acting_for ? me.acting_for : me.principal;
+    let rawUser = me.user;
+    // Attenuated tokens (`hst_...`) come back as `Principal::App` with `acting_for`
+    // and omit `me.user`; resolve the underlying user record with the service token.
+    if (!rawUser && effectivePrincipal?.startsWith('users/')) {
+      const uRes = await this.backend.rawFetch(`/v1/${effectivePrincipal}`);
+      if (uRes.ok) {
+        rawUser = (await uRes.json()) as Record<string, unknown>;
+      }
+    }
+    if (rawUser) {
+      const user = mapBackendUser(rawUser);
       const groups = me.groups ?? [];
       const isAdmin =
         me.is_superuser ||
+        me.acting_for_role === 'admin' ||
         user.type === 'superuser' ||
         groups.includes(`groups/${ADMINS_GROUP_ID}`);
       return {
         user: isAdmin ? { ...user, type: 'superuser' } : user,
-        isSuperuser: me.is_superuser,
+        isSuperuser: me.is_superuser || me.acting_for_role === 'admin',
         isAdmin,
-        principal: me.principal,
+        principal: effectivePrincipal,
         groups,
       };
     }
@@ -185,7 +232,25 @@ export class MyHomesteadAdapter {
         },
         isSuperuser: true,
         isAdmin: true,
-        principal: me.principal,
+        principal: effectivePrincipal,
+        groups: me.groups ?? [`groups/${ADMINS_GROUP_ID}`, `groups/${HOUSEHOLD_GROUP_ID}`],
+      };
+    }
+    if (effectivePrincipal?.startsWith('superusers/')) {
+      const suId = bareId(effectivePrincipal);
+      return {
+        user: {
+          id: suId,
+          path: `users/${suId}`,
+          email: '',
+          display_name: 'Admin',
+          type: 'superuser',
+          create_time: '',
+          update_time: '',
+        },
+        isSuperuser: true,
+        isAdmin: true,
+        principal: effectivePrincipal,
         groups: me.groups ?? [`groups/${ADMINS_GROUP_ID}`, `groups/${HOUSEHOLD_GROUP_ID}`],
       };
     }
@@ -209,18 +274,107 @@ export class MyHomesteadAdapter {
 
   /** Handle any raw `/api/aep/...` request (after custom-method dispatch). */
   async handleAepRequest(request: Request, relativePathWithQuery: string): Promise<Response> {
+    const method = request.method.toUpperCase();
+    const isMutating = method === 'POST' || method === 'PATCH' || method === 'PUT' || method === 'DELETE';
+
+    // Read-your-writes barrier: ensure optimistic UI mutations finish committing
+    // in `myhomestead` before any concurrent `GET` reads them back.
+    if (!isMutating && this.inFlightWrites.size > 0) {
+      await Promise.allSettled([...this.inFlightWrites]);
+    }
+
+    const work = this.dispatchAepRequest(request, relativePathWithQuery);
+    if (isMutating) {
+      this.inFlightWrites.add(work);
+      work.finally(() => this.inFlightWrites.delete(work));
+    }
+    return work;
+  }
+
+  private async dispatchAepRequest(
+    request: Request,
+    relativePathWithQuery: string,
+  ): Promise<Response> {
     const url = new URL(`http://adapter.local${relativePathWithQuery}`);
     const pathname = url.pathname;
     const method = request.method.toUpperCase();
 
     try {
-      // 1. OpenAPI 3.1 document from `myhomestead`
+      // 1. OpenAPI 3.1 document from `myhomestead` (normalize `/v1/...` -> `/...`
+      //    and `x-aep-resource` schema/parent names for `aep-lib-ts` + custom methods).
       if (method === 'GET' && pathname === '/openapi.json') {
         const res = await this.backend.rawFetch('/v1/openapi.json', {
           token: extractBearer(request) || this.backend.serviceToken,
         });
         if (!res.ok) return mapBackendError(res);
-        return res;
+        const doc = (await res.json()) as {
+          paths?: Record<string, unknown>;
+          components?: { schemas?: Record<string, Record<string, unknown>> };
+          [key: string]: unknown;
+        };
+        if (doc.paths && typeof doc.paths === 'object') {
+          const normalizedPaths: Record<string, unknown> = {};
+          for (const [rawPath, item] of Object.entries(doc.paths)) {
+            let p = rawPath.startsWith('/v1/') ? rawPath.slice(3) : rawPath;
+            if (p === '/homestead-operations' || p.startsWith('/homestead-operations/')) {
+              p = p.replace(/^\/homestead-operations/, '/operations');
+            }
+            if (p.includes(':') && item && typeof item === 'object') {
+              const postOp = (item as Record<string, unknown>).post as
+                | Record<string, unknown>
+                | undefined;
+              if (postOp && typeof postOp === 'object' && !postOp.requestBody) {
+                postOp.requestBody = {
+                  required: false,
+                  content: { 'application/json': { schema: { type: 'object' } } },
+                };
+              }
+            }
+            normalizedPaths[p] = item;
+          }
+          doc.paths = normalizedPaths;
+        }
+        const schemas = doc.components?.schemas;
+        if (schemas && typeof schemas === 'object') {
+          const aliases: Record<string, Record<string, unknown>> = {};
+          for (const schema of Object.values(schemas)) {
+            if (!schema || typeof schema !== 'object') continue;
+            const xAep = schema['x-aep-resource'] as
+              | {
+                  singular?: string;
+                  plural?: string;
+                  parents?: string[];
+                  patterns?: string[];
+                }
+              | undefined;
+            if (!xAep) continue;
+            if (xAep.plural === 'homestead-operations') {
+              xAep.plural = 'operations';
+              xAep.singular = 'operation';
+            }
+            if (Array.isArray(xAep.parents)) {
+              xAep.parents = xAep.parents.map((p) =>
+                p.includes('/') ? p.slice(p.lastIndexOf('/') + 1) : p,
+              );
+            }
+            if (Array.isArray(xAep.patterns)) {
+              xAep.patterns = xAep.patterns.map((pat) =>
+                pat.replace(/^\/?v1\//, '').replace(/^\/?homestead-operations\//, 'operations/'),
+              );
+            }
+            if (xAep.singular && !(xAep.singular in schemas)) {
+              aliases[xAep.singular] = schema;
+            }
+          }
+          for (const [k, v] of Object.entries(aliases)) {
+            schemas[k] = v;
+          }
+          if (!('operation' in schemas)) {
+            const opSchema = schemas.Operation ?? schemas.HomesteadOperation;
+            if (opSchema) schemas.operation = opSchema;
+          }
+        }
+        return Response.json(doc);
       }
 
       // 2. Legacy `/users/:login` (CLI / tests)
@@ -648,30 +802,48 @@ export class MyHomesteadAdapter {
   // -------------------------------------------------------------------------
 
   private async handleDefinitionsShim(request: Request, pathname: string): Promise<Response> {
-    const method = request.method.toUpperCase();
-    if (method === 'GET' && pathname === '/aep-resource-definitions') {
-      const results = this.registry.all().map((reg) => ({
+    const formatDefinition = (reg: RegisteredResource) => {
+      const properties: Record<string, Record<string, unknown>> = {};
+      for (const [name, field] of Object.entries(reg.def.fields)) {
+        const prop: Record<string, unknown> = {
+          type:
+            field.type === 'boolean' ||
+            field.type === 'number' ||
+            field.type === 'integer' ||
+            field.type === 'array' ||
+            field.type === 'object'
+              ? field.type
+              : 'string',
+        };
+        if (field.description) prop.description = field.description;
+        if (field.default !== undefined) prop.default = field.default;
+        if (field.enum && field.enum.length > 0) prop.enum = field.enum;
+        properties[name] = prop;
+      }
+      return {
         id: reg.def.singular,
         path: `aep-resource-definitions/${reg.def.singular}`,
         singular: reg.def.singular,
         plural: reg.def.plural,
         description: reg.def.description ?? '',
         parents: reg.def.parents ?? [],
-      }));
+        schema: {
+          type: 'object',
+          properties,
+        },
+      };
+    };
+
+    const method = request.method.toUpperCase();
+    if (method === 'GET' && pathname === '/aep-resource-definitions') {
+      const results = this.registry.all().map(formatDefinition);
       return Response.json({ results });
     }
     if (method === 'GET') {
       const singular = pathname.slice('/aep-resource-definitions/'.length);
       const reg = this.registry.getBySingular(singular);
       if (!reg) return errorJson(404, `resource definition "${singular}" not found`);
-      return Response.json({
-        id: reg.def.singular,
-        path: `aep-resource-definitions/${reg.def.singular}`,
-        singular: reg.def.singular,
-        plural: reg.def.plural,
-        description: reg.def.description ?? '',
-        parents: reg.def.parents ?? [],
-      });
+      return Response.json(formatDefinition(reg));
     }
     // Schema sync is driven directly by `syncSchemasToMyHomestead()`.
     return Response.json({ ok: true });
@@ -753,6 +925,35 @@ export class MyHomesteadAdapter {
 
     // --- LIST ---
     if (method === 'GET' && resolved.isCollection) {
+      if (reg.def.parents?.[0] === 'user') {
+        const userParentMatch = /^users\/([^/]+)\//.exec(resolved.publicPath);
+        if (userParentMatch && userParentMatch[1] !== '-') {
+          const caller = await this.authenticateToken(token);
+          if (!caller) return errorJson(401, 'authentication required');
+          const ownerId = decodeURIComponent(userParentMatch[1]!);
+          if (ownerId !== caller.user.id && !caller.isAdmin) {
+            return errorJson(403, 'permission denied');
+          }
+        }
+      } else if (reg.def.parents && reg.def.parents.length > 0) {
+        const parentSingular = reg.def.parents[reg.def.parents.length - 1]!;
+        const parentReg = this.registry.getBySingular(parentSingular);
+        if (parentReg?.def.access?.model === 'private') {
+          const lastSlash = resolved.backendPath.lastIndexOf('/');
+          const parentPath = lastSlash > 0 ? resolved.backendPath.slice(0, lastSlash) : '';
+          if (parentPath && !parentPath.includes('/-/')) {
+            const pRes = await this.backend.rawFetch(`/v1/${parentPath}`, { token });
+            if (!pRes.ok) {
+              return errorJson(403, 'permission denied');
+            }
+            const pRaw = (await pRes.json().catch(() => null)) as Record<string, unknown> | null;
+            if (!pRaw || pRaw.delete_time) {
+              return errorJson(403, 'permission denied');
+            }
+          }
+        }
+      }
+
       const includeRaw = searchParams.get('include');
       const rawFilter = searchParams.get('filter') ?? '';
       const runFilterLocally = Boolean(rawFilter) && needsLocalFilter(rawFilter, reg);
@@ -844,13 +1045,19 @@ export class MyHomesteadAdapter {
       const contentType = request.headers.get('content-type') ?? '';
       let rawBody: Record<string, unknown>;
       if (contentType.includes('multipart/form-data')) {
+        const defaultOwner = await this.resolveOwnerForCreate(
+          reg,
+          {},
+          caller.user.id,
+          resolved.backendPath,
+        );
         rawBody = await parseMultipartWrite(
           request,
           reg,
           this.backend,
           token,
           publicPath,
-          this.resolveOwnerForCreate(reg, {}, caller.user.id),
+          defaultOwner,
         );
       } else {
         const parsed = (await request.json().catch(() => null)) as Record<string, unknown> | null;
@@ -860,7 +1067,12 @@ export class MyHomesteadAdapter {
         rawBody = parsed;
       }
 
-      const owner = this.resolveOwnerForCreate(reg, rawBody, caller.user.id);
+      const owner = await this.resolveOwnerForCreate(
+        reg,
+        rawBody,
+        caller.user.id,
+        resolved.backendPath,
+      );
       const prepared = await prepareWritePayload({
         reg,
         mode: 'create',
@@ -870,7 +1082,8 @@ export class MyHomesteadAdapter {
         readAppFlag: (app, key) => this.readAppFlag(app, key),
       });
 
-      const res = await this.backend.rawFetch(
+      this.recordRecentWrite(publicPath, caller.user.id, caller.user.display_name, originHeader);
+      let res = await this.backend.rawFetch(
         `/v1/${resolved.backendPath}?id=${encodeURIComponent(chosenId)}`,
         {
           method: 'POST',
@@ -879,6 +1092,39 @@ export class MyHomesteadAdapter {
           body: JSON.stringify(prepared),
         },
       );
+
+      // Re-creating a soft-deleted record under the same explicit `?id=` (e.g.
+      // undo-delete) returns 409 in `myhomestead`; revive via `:undelete` + `PATCH`.
+      if (res.status === 409 && reqId) {
+        const recordBackendPath = `${resolved.backendPath}/${encodeURIComponent(chosenId)}`;
+        const probe = await this.backend.rawFetch(`/v1/${recordBackendPath}`);
+        if (probe.ok) {
+          const existing = (await probe.json()) as Record<string, unknown>;
+          if (existing.delete_time) {
+            const undeleteRes = await this.backend.rawFetch(`/v1/${recordBackendPath}:undelete`, {
+              method: 'POST',
+              token,
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+            });
+            if (undeleteRes.ok) {
+              const patchBody: Record<string, unknown> = { ...prepared };
+              for (const fieldName of Object.keys(reg.def.fields)) {
+                if (!(fieldName in patchBody) && fieldName in existing && existing[fieldName] !== null) {
+                  patchBody[fieldName] = null;
+                }
+              }
+              res = await this.backend.rawFetch(`/v1/${recordBackendPath}`, {
+                method: 'PATCH',
+                token,
+                headers: { 'Content-Type': 'application/merge-patch+json' },
+                body: JSON.stringify(patchBody),
+              });
+            }
+          }
+        }
+      }
+
       if (!res.ok) return mapBackendError(res);
       const createdRaw = (await res.json()) as Record<string, unknown>;
 
@@ -915,17 +1161,23 @@ export class MyHomesteadAdapter {
       const caller = await this.authenticateToken(token);
       if (!caller) return errorJson(401, 'authentication required');
 
-      // Fetch existing raw record when needed for immutable checks, If-Match, or secrets.
+      // Fetch existing raw record when needed for immutable checks, If-Match,
+      // secrets, or RFC 7396 merge-patching of JSON-encoded object fields.
       const ifMatch = request.headers.get('if-match');
       let existingRaw: Record<string, unknown> | null = null;
-      if (ifMatch || reg.immutableFields.size > 0 || reg.secretFields.size > 0) {
+      if (
+        ifMatch ||
+        reg.immutableFields.size > 0 ||
+        reg.secretFields.size > 0 ||
+        reg.jsonEncodedFields.size > 0
+      ) {
         const curRes = await this.backend.rawFetch(`/v1/${resolved.backendPath}`, { token });
         if (!curRes.ok) return this.mapRecordNotFoundOrError(curRes, resolved.backendPath);
         existingRaw = (await curRes.json()) as Record<string, unknown>;
         if (ifMatch) {
           const cleanMatch = ifMatch.replace(/^W\//, '').replace(/^"|"$/g, '');
           const curEtag = String(existingRaw.etag ?? '').replace(/^W\//, '').replace(/^"|"$/g, '');
-          const curUpdate = String(existingRaw.update_time ?? '');
+          const curUpdate = versionedUpdateTime(existingRaw) ?? '';
           if (cleanMatch !== '*' && cleanMatch !== curEtag && cleanMatch !== curUpdate) {
             return errorJson(412, 'precondition failed: record was modified');
           }
@@ -959,6 +1211,12 @@ export class MyHomesteadAdapter {
         isSystemWrite: isSystemWrite(),
       });
 
+      this.recordRecentWrite(
+        resolved.publicPath,
+        caller.user.id,
+        caller.user.display_name,
+        originHeader,
+      );
       const res = await this.backend.rawFetch(`/v1/${resolved.backendPath}`, {
         method: 'PATCH',
         token,
@@ -992,8 +1250,15 @@ export class MyHomesteadAdapter {
     // --- DELETE ---
     if (method === 'DELETE' && !resolved.isCollection) {
       const recordId = resolved.recordId!;
+      const caller = await this.authenticateToken(token);
       await this.enforceOnDeleteReferences(reg, recordId, resolved.publicPath, token);
 
+      this.recordRecentWrite(
+        resolved.publicPath,
+        caller?.user.id,
+        caller?.user.display_name,
+        originHeader,
+      );
       const res = await this.backend.rawFetch(`/v1/${resolved.backendPath}?force=true`, {
         method: 'DELETE',
         token,
@@ -1017,19 +1282,45 @@ export class MyHomesteadAdapter {
     return errorJson(405, 'method not allowed');
   }
 
-  private resolveOwnerForCreate(
+  private async resolveOwnerForCreate(
     reg: RegisteredResource,
     body: Record<string, unknown>,
     callerUserId: string,
-  ): string {
+    collectionBackendPath?: string,
+  ): Promise<string> {
     const ownerOverride = overrideOwnerId();
     if (ownerOverride) return `users/${bareId(ownerOverride)}`;
-    if (reg.def.parents?.[0] === 'user') return `users/${callerUserId}`;
+    if (reg.def.parents?.[0] === 'user') {
+      const m = collectionBackendPath && /^users\/([^/]+)\//.exec(collectionBackendPath);
+      if (m && m[1] && m[1] !== '-') {
+        return `users/${decodeURIComponent(m[1])}`;
+      }
+      return `users/${callerUserId}`;
+    }
     const access = reg.def.access;
     if (access?.model === 'private') return `users/${callerUserId}`;
     if (access?.model === 'per-record') {
       const val = body[access.field] ?? reg.def.fields[access.field]?.default;
       return val === access.sharedValue ? HOUSEHOLD_GROUP_ID : `users/${callerUserId}`;
+    }
+    // Nested child resources without their own `access` model (e.g. `bookmark-page`
+    // under `bookmark`, `message` under `conversation`) inherit their parent's owner.
+    if (reg.def.parents && reg.def.parents.length > 0 && collectionBackendPath) {
+      const lastSlash = collectionBackendPath.lastIndexOf('/');
+      const parentPath = lastSlash > 0 ? collectionBackendPath.slice(0, lastSlash) : '';
+      if (parentPath && !parentPath.includes('/-/')) {
+        try {
+          const pRes = await this.backend.rawFetch(`/v1/${parentPath}`);
+          if (pRes.ok) {
+            const parent = (await pRes.json()) as { owner?: unknown };
+            if (typeof parent.owner === 'string' && parent.owner) {
+              return parent.owner;
+            }
+          }
+        } catch {
+          // fall through to household default
+        }
+      }
     }
     return HOUSEHOLD_GROUP_ID;
   }

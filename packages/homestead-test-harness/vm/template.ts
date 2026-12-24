@@ -39,6 +39,7 @@ export interface VmTemplate {
   serviceEmail: string;
   servicePassword: string;
   serviceToken: string;
+  workerToken: string | null;
 }
 
 const ADMIN = { email: 'admin@vm.test', password: 'vm-admin-password' };
@@ -77,11 +78,13 @@ async function buildTemplate(): Promise<VmTemplate> {
     member: VmUser;
     householdMember: VmUser & { name: string };
   };
+  let workerToken: string | null = null;
   const sourceDbPath = app.backend.dbPath!;
   const serviceToken = app.backend.serviceToken;
   try {
     const { syncSchema } = await import('@rambleraptor/homestead-server/src/schema-sync');
     await syncSchema(app.backend, app.registry, app.permissions, app.engineBase);
+    workerToken = (await app.syncWorker.ensureHooks?.()) ?? null;
 
     await call('/api/setup', { method: 'POST', body: JSON.stringify(ADMIN) });
     const { token: adminToken } = await call<{ token: string }>('/api/aep/users/:login', {
@@ -144,6 +147,7 @@ async function buildTemplate(): Promise<VmTemplate> {
     serviceEmail: SERVICE_EMAIL,
     servicePassword: SERVICE_PASSWORD,
     serviceToken,
+    workerToken,
   };
 }
 

@@ -11,7 +11,7 @@
 import type { RegisteredResource } from './registry';
 
 const LOCAL_FILTER_PATTERN =
-  /\.(contains|startsWith|endsWith|matches)\s*\(|\bcontains\s*\(|\bin\b/;
+  /\.(contains|startsWith|endsWith|matches|exists|all)\s*\(|\bcontains\s*\(|\bin\b/;
 
 /** True when a filter cannot be forwarded directly to `myhomestead`'s SQL compiler. */
 export function needsLocalFilter(filter: string, reg: RegisteredResource): boolean {
@@ -265,13 +265,40 @@ function evalFilterTokens(tokens: Tok[], record: Record<string, unknown>): boole
         consume();
         if (peek()?.kind === 'lparen') {
           consume();
+          const target = resolvePath(record, path);
+
+          // CEL quantifier macros: `list.exists(x, pred)` / `list.all(x, pred)`
+          if (seg.value === 'exists' || seg.value === 'all') {
+            const varTok = peek();
+            const varName = varTok?.kind === 'ident' ? varTok.value : undefined;
+            if (varName) consume();
+            if (peek()?.kind === 'comma') consume();
+            // Capture the predicate token slice up to the matching `)`.
+            const predTokens: Tok[] = [];
+            let depth = 1;
+            while (peek() && depth > 0) {
+              const tok = consume()!;
+              if (tok.kind === 'lparen') depth += 1;
+              else if (tok.kind === 'rparen') {
+                depth -= 1;
+                if (depth === 0) break;
+              }
+              predTokens.push(tok);
+            }
+            if (!Array.isArray(target) || !varName || predTokens.length === 0) {
+              return seg.value === 'all' && Array.isArray(target) && target.length === 0;
+            }
+            const testItem = (item: unknown) =>
+              evalFilterTokens(predTokens, { ...record, [varName]: item });
+            return seg.value === 'exists' ? target.some(testItem) : target.every(testItem);
+          }
+
           const args: unknown[] = [];
           while (peek() && peek()!.kind !== 'rparen') {
             args.push(parseOr());
             if (peek()?.kind === 'comma') consume();
           }
           if (peek()?.kind === 'rparen') consume();
-          const target = resolvePath(record, path);
           if (seg.value === 'contains') return evalContains(target, args[0]);
           if (seg.value === 'startsWith') {
             return (

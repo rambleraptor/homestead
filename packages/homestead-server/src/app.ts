@@ -97,22 +97,11 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
     '@rambleraptor/homestead-core/permissions/resources'
   );
   const resourceDefs = registryMod.getAllResourceDefs();
-  const flattenAppDefs = (
-    byApp: Record<string, unknown>,
-  ): Array<{ appId: string; key: string; type: 'boolean' | 'string' | 'number'; description?: string }> => {
-    const out: Array<{ appId: string; key: string; type: 'boolean' | 'string' | 'number'; description?: string }> = [];
-    for (const [appId, entries] of Object.entries(byApp ?? {})) {
-      if (!entries || typeof entries !== 'object') continue;
-      for (const [key, def] of Object.entries(entries as Record<string, { type?: string; description?: string }>)) {
-        const t = def?.type === 'number' ? 'number' : def?.type === 'string' ? 'string' : 'boolean';
-        out.push({ appId, key, type: t, description: def?.description });
-      }
-    }
-    return out;
-  };
-  const appFlagsDef = buildAppFlagsResourceDef(flattenAppDefs(registryMod.getAllAppFlagDefs()));
+  const appFlagsDef = buildAppFlagsResourceDef(
+    registryMod.getAllAppFlagDefs() as Parameters<typeof buildAppFlagsResourceDef>[0],
+  );
   const userSettingsDef = buildUserSettingsResourceDef(
-    flattenAppDefs(registryMod.getAllUserSettingDefs()),
+    registryMod.getAllUserSettingDefs() as Parameters<typeof buildUserSettingsResourceDef>[0],
   );
   const allDefs = [
     ...BUILTIN_RESOURCE_DEFS,
@@ -226,7 +215,14 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
   const { operationStore } = await import('@rambleraptor/homestead-core/server/operations');
   const { createSyncWorker } = await import('./sync');
   const { createPullScheduler } = await import('./sync-pull');
-  const syncWorker = createSyncWorker(backend, adapterRegistry, resourceSyncs, operationStore);
+  const lookupWriteMeta = (p: string) => adapter.lookupRecentWrite(p);
+  const syncWorker = createSyncWorker(
+    backend,
+    adapterRegistry,
+    resourceSyncs,
+    operationStore,
+    lookupWriteMeta,
+  );
   const syncPulls = createPullScheduler(
     backend,
     adapter,
@@ -291,7 +287,7 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
     return backend.rawFetch(targetPath, { ...init, token: '' });
   };
 
-  const events = makeEventsRoute(backend, adapterRegistry);
+  const events = makeEventsRoute(backend, adapterRegistry, lookupWriteMeta);
 
   const publicApp = new Hono();
   publicApp.route('/health', makeHealthRoute(backend));

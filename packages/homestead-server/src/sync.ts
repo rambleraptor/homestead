@@ -19,10 +19,12 @@ import {
   type OperationStore,
 } from '@rambleraptor/homestead-core/resources/operations';
 import { runOperationJob } from '@rambleraptor/homestead-core/resources/operation-runner';
-import type { AdapterRegistry } from './adapter/registry';
+import { transformReadRecord } from './adapter/fields';
+import { mapBackendPathToPublic, type AdapterRegistry } from './adapter/registry';
 import type { MyHomesteadBackend } from './backend/process';
 import { mintAdminToken } from './bootstrap';
 import { createLogger } from './log';
+import type { RecentWriteMeta } from './routes/events';
 import { nowRFC3339 } from './security/time';
 
 const syncLog = createLogger('sync-worker');
@@ -49,7 +51,8 @@ export interface SyncDispatchInput {
 
 export interface SyncDispatcher {
   dispatch(input: SyncDispatchInput): void;
-  start?(): Promise<void>;
+  ensureHooks?(): Promise<string | null>;
+  start?(existingToken?: string): Promise<void>;
   stop(): void;
 }
 
@@ -59,10 +62,12 @@ interface WorkerInvocation {
   kind: 'after_create' | 'after_update' | 'after_delete';
   hook?: string;
   collection?: string;
+  path?: string;
   record_id?: string;
   record?: Record<string, unknown>;
   before?: Record<string, unknown>;
-  actor?: { principal?: string };
+  attempt?: number;
+  actor?: { path?: string; principal?: string };
 }
 
 /**
@@ -75,17 +80,40 @@ export function createSyncWorker(
   registry: AdapterRegistry,
   syncs: RegisteredResourceSync[],
   operations: OperationStore,
+  lookupWriteMeta?: (publicPath: string) => RecentWriteMeta | undefined,
 ): SyncDispatcher {
   const pushSyncs = syncs
     .map((sync) => ({ sync, push: syncPushOf(sync) }))
     .filter((entry): entry is { sync: RegisteredResourceSync; push: NonNullable<ReturnType<typeof syncPushOf>> } =>
-      entry.push !== null,
+      entry.push != null,
     );
 
-  const byHookId = new Map<string, (typeof pushSyncs)[number]>();
+  const byHookId = new Map<string, (typeof pushSyncs)[number] & { expectedCollection: string }>();
   let stopped = false;
   let abortController: AbortController | null = null;
   let workerToken: string | null = null;
+
+  function collectionForSync(sync: RegisteredResourceSync): string | undefined {
+    return sync.resource === 'user'
+      ? 'users'
+      : registry.getBySingular(sync.resource)?.backendCollectionKey;
+  }
+
+  function populateHookMap(): void {
+    for (const entry of pushSyncs) {
+      const { sync, push } = entry;
+      const collection = collectionForSync(sync);
+      if (!collection) continue;
+      const events: SyncEvent[] = push.on ?? ['create', 'update', 'delete'];
+      for (const ev of events) {
+        const hookId = `sync-${sync.id}-${ev}`.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 63);
+        const mapped = { ...entry, expectedCollection: collection };
+        byHookId.set(`hooks/${hookId}`, mapped);
+        byHookId.set(hookId, mapped);
+      }
+    }
+  }
+  populateHookMap();
 
   async function ensureWorkerAndHooks(): Promise<string | null> {
     if (pushSyncs.length === 0) return null;
@@ -121,11 +149,13 @@ export function createSyncWorker(
 
     for (const entry of pushSyncs) {
       const { sync, push } = entry;
-      const collection =
-        sync.resource === 'user'
-          ? 'users'
-          : registry.getBySingular(sync.resource)?.backendCollectionKey;
+      const collection = collectionForSync(sync);
       if (!collection) continue;
+
+      // `myhomestead` validates top-level hook collection IDs without `/`;
+      // nested collections (e.g. `users/notes`, `users/bookmark-inboxes`) use
+      // wildcard `*` and filter by `inv.collection` in `handleInvocation`.
+      const hookCollection = collection.includes('/') ? '*' : collection;
 
       const events: SyncEvent[] = push.on ?? ['create', 'update', 'delete'];
       for (const ev of events) {
@@ -136,8 +166,9 @@ export function createSyncWorker(
               ? 'after_update'
               : 'after_delete';
         const hookId = `sync-${sync.id}-${ev}`.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 63);
-        byHookId.set(`hooks/${hookId}`, entry);
-        byHookId.set(hookId, entry);
+        const mapped = { ...entry, expectedCollection: collection };
+        byHookId.set(`hooks/${hookId}`, mapped);
+        byHookId.set(hookId, mapped);
 
         if (existingHookIds.has(hookId)) continue;
         const res = await backend.rawFetch('/v1/hooks', {
@@ -146,7 +177,7 @@ export function createSyncWorker(
           body: JSON.stringify({
             id: hookId,
             display_name: sync.title ?? sync.id,
-            collection,
+            collection: hookCollection,
             event: hookEvent,
             transport: 'pull',
             worker_id: SYNC_WORKER_ID,
@@ -168,19 +199,32 @@ export function createSyncWorker(
     return workerToken;
   }
 
+  async function completeOk(inv: WorkerInvocation, token: string, output: unknown): Promise<void> {
+    await backend.rawFetch(`/v1/invocations/${encodeURIComponent(inv.invocation_id)}:complete`, {
+      method: 'POST',
+      token,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        lease_token: inv.lease_token,
+        status: 'ok',
+        output: output && typeof output === 'object' ? output : { ok: true },
+      }),
+    });
+  }
+
   async function handleInvocation(inv: WorkerInvocation, token: string): Promise<void> {
     const entry = inv.hook ? byHookId.get(inv.hook) : undefined;
     if (!entry) {
-      await backend.rawFetch(`/v1/invocations/${encodeURIComponent(inv.invocation_id)}:complete`, {
-        method: 'POST',
-        token,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          lease_token: inv.lease_token,
-          status: 'ok',
-          output: { skipped: true },
-        }),
-      });
+      await completeOk(inv, token, { skipped: true });
+      return;
+    }
+
+    if (
+      entry.expectedCollection !== '*' &&
+      inv.collection &&
+      inv.collection !== entry.expectedCollection
+    ) {
+      await completeOk(inv, token, { skipped: 'collection-mismatch' });
       return;
     }
 
@@ -191,6 +235,40 @@ export function createSyncWorker(
         : inv.kind === 'after_update'
           ? 'update'
           : 'delete';
+
+    const publicPath = inv.path ? mapBackendPathToPublic(inv.path) : '';
+    const writeMeta = publicPath ? lookupWriteMeta?.(publicPath) : undefined;
+    const origin = writeMeta?.origin ?? null;
+
+    // Echo suppression: a sync never fires on its own writes.
+    if (origin === syncWriteOrigin(sync.id)) {
+      await completeOk(inv, token, { skipped: 'self-echo' });
+      return;
+    }
+
+    const reg = registry.getBySingular(sync.resource);
+    const transformedRecord =
+      event === 'delete'
+        ? null
+        : inv.record
+          ? reg
+            ? transformReadRecord(reg, inv.record)
+            : inv.record
+          : null;
+    const transformedBefore = inv.before
+      ? reg
+        ? transformReadRecord(reg, inv.before)
+        : inv.before
+      : null;
+
+    const rawActor = writeMeta?.actor ?? inv.actor?.path ?? inv.actor?.principal ?? null;
+    const actor =
+      typeof rawActor === 'string' && rawActor
+        ? rawActor.includes('/')
+          ? rawActor.slice(rawActor.lastIndexOf('/') + 1)
+          : rawActor
+        : null;
+
     const admin = mintAdminToken(backend);
 
     let operation: Operation | undefined;
@@ -224,12 +302,12 @@ export function createSyncWorker(
             appId: sync.appId,
             event,
             resource: sync.resource,
-            recordId: inv.record_id ?? String(inv.record?.id ?? ''),
-            record: event === 'delete' ? null : (inv.record ?? null),
-            previous: inv.before ?? null,
-            actor: inv.actor?.principal ?? null,
-            origin: null,
-            delivery: 1,
+            recordId: inv.record_id ?? String(transformedRecord?.id ?? ''),
+            record: transformedRecord,
+            previous: transformedBefore,
+            actor,
+            origin,
+            delivery: inv.attempt ?? 1,
             token: admin.token,
             writeOrigin: syncWriteOrigin(sync.id),
             firedAt: nowRFC3339(),
@@ -240,16 +318,7 @@ export function createSyncWorker(
         timeoutLabel: `sync "${sync.id}"`,
       });
 
-      await backend.rawFetch(`/v1/invocations/${encodeURIComponent(inv.invocation_id)}:complete`, {
-        method: 'POST',
-        token,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          lease_token: inv.lease_token,
-          status: 'ok',
-          output: output && typeof output === 'object' ? output : { ok: true },
-        }),
-      });
+      await completeOk(inv, token, output);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       syncLog.error('push sync invocation failed', { sync: sync.id, err });
@@ -299,10 +368,13 @@ export function createSyncWorker(
     dispatch() {
       // No-op: `myhomestead` enqueues `after_*` invocations atomically on commit.
     },
-    async start() {
+    async ensureHooks() {
+      return ensureWorkerAndHooks();
+    },
+    async start(existingToken?: string) {
       if (pushSyncs.length === 0) return;
       try {
-        const tok = await ensureWorkerAndHooks();
+        const tok = existingToken || (await ensureWorkerAndHooks());
         if (tok && !stopped) {
           void pollLoop(tok);
           syncLog.info('myhomestead push-sync pull worker started', {
