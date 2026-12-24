@@ -62,7 +62,7 @@ export function planGroceryAdditions(
 }
 
 export function useAddIngredientsToGroceryList() {
-  const { data: groceries } = useGroceries();
+  const { data: groceries, isLoading } = useGroceries();
   const createMutation = useCreateGroceryItem();
 
   const addIngredients = (ingredients: RecipeIngredient[]): AddIngredientsResult => {
@@ -78,5 +78,5 @@ export function useAddIngredientsToGroceryList() {
     return { added, skipped };
   };
 
-  return { addIngredients, isPending: createMutation.isPending };
+  return { addIngredients, isPending: createMutation.isPending || Boolean(isLoading) };
 }
