@@ -57,7 +57,7 @@ export async function syncSchema(
     if (oauth?.providers?.length) {
       for (const provider of oauth.providers) {
         try {
-          await backend.json('/v1/auth/oauth-providers', {
+          await backend.json('/v1/auth/oauth/providers', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

@@ -23,6 +23,14 @@ import { aiFileFields } from '@rambleraptor/homestead-core/resources/ai-fields';
 export const OPERATIONS_PUBLIC_PLURAL = 'operations';
 export const OPERATIONS_BACKEND_COLLECTION = 'homestead-operations';
 
+/**
+ * `revisions` is reserved in `myhomestead` as a built-in subcollection segment,
+ * so `recipes/{id}/revisions` is stored under `recipes/{id}/homestead-revisions`
+ * and mapped transparently at `/api/aep/recipes/{id}/revisions`.
+ */
+export const REVISIONS_PUBLIC_PLURAL = 'revisions';
+export const REVISIONS_BACKEND_COLLECTION = 'homestead-revisions';
+
 /** Internal platform collections stored inside `myhomestead` (no local SQLite needed). */
 export const META_COLLECTION = 'homestead-meta';
 export const MIGRATIONS_COLLECTION = 'homestead-migrations';
@@ -377,14 +385,10 @@ export class AdapterRegistry {
     const backendSegments = [...segments];
     for (let i = 0; i < segments.length; i += 2) {
       collParts.push(segments[i]!);
-      if (i === 0 && segments[0] === OPERATIONS_PUBLIC_PLURAL) {
-        backendSegments[0] = OPERATIONS_BACKEND_COLLECTION;
-      }
+      backendSegments[i] = mapPublicSegmentToBackend(segments[i]!);
     }
     const publicCollectionKey = collParts.join('/');
-    const backendCollectionKey = collParts
-      .map((s, idx) => (idx === 0 ? mapPublicSegmentToBackend(s) : s))
-      .join('/');
+    const backendCollectionKey = collParts.map(mapPublicSegmentToBackend).join('/');
     const resource = this.byPublicKey.get(publicCollectionKey);
     const parentBackendPath =
       segments.length >= 3
@@ -405,15 +409,29 @@ export class AdapterRegistry {
 }
 
 export function mapPublicSegmentToBackend(segment: string): string {
-  return segment === OPERATIONS_PUBLIC_PLURAL ? OPERATIONS_BACKEND_COLLECTION : segment;
+  if (segment === OPERATIONS_PUBLIC_PLURAL) return OPERATIONS_BACKEND_COLLECTION;
+  if (segment === REVISIONS_PUBLIC_PLURAL) return REVISIONS_BACKEND_COLLECTION;
+  return segment;
+}
+
+export function mapBackendSegmentToPublic(segment: string): string {
+  if (segment === OPERATIONS_BACKEND_COLLECTION) return OPERATIONS_PUBLIC_PLURAL;
+  if (segment === REVISIONS_BACKEND_COLLECTION) return REVISIONS_PUBLIC_PLURAL;
+  return segment;
 }
 
 export function mapBackendPathToPublic(path: string): string {
-  if (path === OPERATIONS_BACKEND_COLLECTION) return OPERATIONS_PUBLIC_PLURAL;
-  if (path.startsWith(`${OPERATIONS_BACKEND_COLLECTION}/`)) {
-    return `${OPERATIONS_PUBLIC_PLURAL}${path.slice(OPERATIONS_BACKEND_COLLECTION.length)}`;
+  if (!path) return path;
+  const parts = path.split('/');
+  let changed = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const mapped = mapBackendSegmentToPublic(parts[i]!);
+    if (mapped !== parts[i]) {
+      parts[i] = mapped;
+      changed = true;
+    }
   }
-  return path;
+  return changed ? parts.join('/') : path;
 }
 
 function topoSortDefs(defs: ResourceDefinition[]): ResourceDefinition[] {
