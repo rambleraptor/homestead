@@ -99,4 +99,17 @@ describe('PermissionGate', () => {
     expect(screen.queryByText('gated content')).not.toBeInTheDocument();
     expect(navigate).not.toHaveBeenCalled();
   });
+
+  it('forwards appId to can() so app-scope grants satisfy the route gate', () => {
+    mockAuth(user);
+    const canSpy = vi.fn(() => true);
+    vi.mocked(useCan).mockReturnValue(canSpy);
+    render(
+      <PermissionGate verb="read" resourceType="private-record" appId="private-app">
+        <div>gated content</div>
+      </PermissionGate>,
+    );
+    expect(screen.getByText('gated content')).toBeInTheDocument();
+    expect(canSpy).toHaveBeenCalledWith('read', 'private-record', { appId: 'private-app' });
+  });
 });

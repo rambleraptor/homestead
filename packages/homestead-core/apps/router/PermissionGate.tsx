@@ -8,15 +8,17 @@ import type { Verb } from '../../permissions/resolve';
 interface Props {
   verb: Verb;
   resourceType: string;
+  /** Owning app id so app-scope access-grants satisfy the route gate too. */
+  appId?: string;
   children: ReactNode;
   fallbackPath?: string;
 }
 
 /**
  * Route guard for a resource capability (design §10). Redirects to
- * `fallbackPath` when `can(verb, resourceType)` is false. UX only — the server
- * still enforces; `can()` is permissive when enforcement is off, so this never
- * over-blocks.
+ * `fallbackPath` when `can(verb, resourceType, { appId })` is false. UX only —
+ * the server still enforces; `can()` is permissive when enforcement is off, so
+ * this never over-blocks.
  *
  * In practice this only mounts inside `AppShell`'s `AuthGuard`, which already
  * bounces an unauthenticated visitor to `/login`, so `user` is non-null here.
@@ -25,11 +27,17 @@ interface Props {
  * redirect rather than spin forever (and `fallbackPath` itself sits under the
  * AuthGuard, so an unauthenticated user still lands on login).
  */
-export function PermissionGate({ verb, resourceType, children, fallbackPath = '/dashboard' }: Props) {
+export function PermissionGate({
+  verb,
+  resourceType,
+  appId,
+  children,
+  fallbackPath = '/dashboard',
+}: Props) {
   const { user, isLoading } = useAuth();
   const can = useCan();
   const navigate = useNavigate();
-  const allowed = !!user && can(verb, resourceType);
+  const allowed = !!user && can(verb, resourceType, appId ? { appId } : undefined);
 
   useEffect(() => {
     if (!isLoading && !allowed) {
