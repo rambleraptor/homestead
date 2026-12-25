@@ -193,6 +193,13 @@ export function QuickLogBar({
           };
 
     setValidationError(null);
+    const submittedVolume = volume;
+    const submittedCustomTime = customTime;
+    // Clear immediately alongside the optimistic update so switching tabs and
+    // typing a new volume before the network request settles cannot be wiped.
+    setVolume('');
+    setCustomTime(null);
+    setShowTimePicker(false);
 
     try {
       if (isFeeding) {
@@ -210,9 +217,6 @@ export function QuickLogBar({
           ...volumePayload,
         });
       }
-      setVolume('');
-      setCustomTime(null);
-      setShowTimePicker(false);
       const noun = isFeeding ? 'feed' : 'pump';
       toast.success(
         isPendingPlaceholder
@@ -225,6 +229,8 @@ export function QuickLogBar({
         volumeInputRef.current?.focus();
       }
     } catch {
+      setVolume((cur) => (cur === '' ? submittedVolume : cur));
+      setCustomTime((cur) => (cur === null ? submittedCustomTime : cur));
       // Failure toast is handled globally by MutationCache (queryClient.ts).
     }
   };

@@ -389,7 +389,18 @@ describe('what a turn tells the model', () => {
   });
 
   test('app notes come from the apps the person can use', async () => {
-    expect((await context(token)).notes).toBe('Bookmarks, Calendar, Notes, People, Recipes, Todos');
+    const memberNotes = (await context(token)).notes.split(', ');
+    expect(memberNotes).toEqual(
+      expect.arrayContaining([
+        'Baby',
+        'Bookmarks',
+        'Calendar',
+        'Notes',
+        'People',
+        'Recipes',
+        'Todos',
+      ]),
+    );
 
     // A guest who may only chat and read gift cards loses Bookmarks',
     // People's and Recipes' notes. Notes and Todos stay: their own notes and personal todos

@@ -513,6 +513,8 @@ describe('homestead-server thin layer on myhomestead/homestead', () => {
   it('re-runs syncSchemasToMyHomestead idempotently and adds newly registered collections', async () => {
     const second = await syncSchemasToMyHomestead(app.backend, app.registry);
     expect(second.created).toEqual([]);
-    expect(second.unchanged.length + second.updated.length).toBeGreaterThanOrEqual(68);
+    expect(second.unchanged.length + second.updated.length).toBeGreaterThanOrEqual(
+      app.registry.all().length,
+    );
   });
 });
