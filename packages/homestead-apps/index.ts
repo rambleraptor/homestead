@@ -8,6 +8,7 @@
  * experience, not feature content.
  */
 
+export { babyApp } from './baby';
 export { bookmarksApp } from './bookmarks';
 export { calendarApp } from './calendar';
 export { creditCardsApp } from './credit-cards';

@@ -38,14 +38,56 @@ function isAllowedIPv4(ip: string): boolean {
   return true; // public, private LAN (10/8, 172.16/12, 192.168/16), CGNAT/tailnet
 }
 
+/** Expand an IPv6 address (with optional `::` and dotted-quad tail) into 8 16-bit groups. */
+function parseIPv6Groups(raw: string): number[] | null {
+  const addr = raw.toLowerCase().split('%')[0];
+  let work = addr;
+  // Convert trailing dotted-quad IPv4 (e.g. ::ffff:127.0.0.1) into two hex groups.
+  const dotIdx = work.lastIndexOf(':');
+  if (dotIdx !== -1 && work.slice(dotIdx + 1).includes('.')) {
+    const v4 = work.slice(dotIdx + 1).split('.').map(Number);
+    if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    work = `${work.slice(0, dotIdx)}:${hi}:${lo}`;
+  }
+  const halves = work.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
+  const parts = [...left, ...Array<string>(missing).fill('0'), ...right];
+  const groups = parts.map((p) => (/^[0-9a-f]{1,4}$/.test(p) ? parseInt(p, 16) : -1));
+  return groups.some((g) => g < 0) ? null : groups;
+}
+
+function groupsToIPv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 function isAllowedIPv6(ip: string): boolean {
-  const addr = ip.toLowerCase().split('%')[0];
-  if (addr === '::' || addr === '::1') return false; // unspecified / loopback
-  const mapped = addr.match(/^::(?:ffff:(?:0{1,4}:)?)?(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return isAllowedIPv4(mapped[1]);
-  const group = parseInt(addr.split(':')[0] || '0', 16);
-  if ((group & 0xffc0) === 0xfe80) return false; // fe80::/10 link-local
-  if ((group & 0xff00) === 0xff00) return false; // ff00::/8 multicast
+  const g = parseIPv6Groups(ip);
+  if (!g) return false;
+  const allZeroPrefix = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
+  // Unspecified (::) and loopback (::1)
+  if (allZeroPrefix && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return false;
+  // IPv4-mapped (::ffff:0:0/96) — handles both dotted and hex-canonicalized forms
+  if (allZeroPrefix && g[5] === 0xffff) return isAllowedIPv4(groupsToIPv4(g[6], g[7]));
+  // IPv4-translated (::ffff:0:0:0/96)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) {
+    return isAllowedIPv4(groupsToIPv4(g[6], g[7]));
+  }
+  // IPv4-compatible (::/96)
+  if (allZeroPrefix && g[5] === 0) return isAllowedIPv4(groupsToIPv4(g[6], g[7]));
+  // NAT64 well-known prefix (64:ff9b::/96)
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+    return isAllowedIPv4(groupsToIPv4(g[6], g[7]));
+  }
+  // 6to4 (2002::/16) embeds IPv4 in groups 1..2
+  if (g[0] === 0x2002) return isAllowedIPv4(groupsToIPv4(g[1], g[2]));
+  if ((g[0] & 0xffc0) === 0xfe80) return false; // fe80::/10 link-local
+  if ((g[0] & 0xff00) === 0xff00) return false; // ff00::/8 multicast
   return true; // public and fc00::/7 unique-local (home networks)
 }
 

@@ -46,6 +46,33 @@ export interface Recipe {
    */
   image?: string;
   created_by?: string;
+  /** Write-only in practice: the history sync records it with the edit, then clears it. */
+  change_note?: string | null;
+  create_time: string;
+  update_time: string;
+}
+
+/** What a recipe says to cook — the part its history snapshots. */
+export interface RecipeBody {
+  parsed_ingredients: RecipeIngredient[];
+  steps?: string[];
+  method?: string;
+  prep_time?: string;
+  cook_time?: string;
+  servings?: string;
+}
+
+/**
+ * One version in a recipe's history (`recipes/{id}/revisions/{id}`), written
+ * by the history sync. Revision 1 is the original.
+ */
+export interface RecipeRevision extends RecipeBody {
+  id: string;
+  path: string;
+  number: number;
+  note?: string | null;
+  /** `users/{id}` of whoever made the edit; unset for the original. */
+  author?: string | null;
   create_time: string;
   update_time: string;
 }
@@ -65,6 +92,8 @@ export interface RecipeFormData {
   tags?: string[];
   /** Recipe photo to upload. Sent as a multipart file field on create. */
   image?: File | null;
+  /** On an edit: what changed, recorded in the recipe's history. */
+  change_note?: string;
 }
 
 /**

@@ -43,6 +43,7 @@ import {
 } from '@rambleraptor/homestead-core/shared/hooks/useLeavingRows';
 import { useStores } from '../hooks/useStores';
 import { sectionOf } from '../sections';
+import { isSectionChange } from '../hooks/useGroceryChangeToasts';
 import type { StoreGroupedGroceries, GroceryItem, Store } from '../types';
 
 interface GroceryListProps {
@@ -137,7 +138,7 @@ export function GroceryList({
   // most likely to be open on a phone with no signal, and it can hold a lot of
   // rows.
   const pendingSyncIds = usePendingSyncIds();
-  const recentChanges = useRecentRemoteChanges('grocery');
+  const recentChanges = useRecentRemoteChanges('grocery', { ignore: isSectionChange });
   // Shares the cache entry the grouping was built from; costs no request.
   const { data: stores = [] } = useStores();
 

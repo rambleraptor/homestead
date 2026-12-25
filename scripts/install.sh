@@ -79,9 +79,9 @@ download() {
   local url="$1"
   local dest="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$url" -o "$dest"
+    curl --proto '=https' --tlsv1.2 -fsSL "$url" -o "$dest"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q "$url" -O "$dest"
+    wget --https-only --secure-protocol=TLSv1_2 -q "$url" -O "$dest"
   else
     fail "missing prerequisite: curl or wget"
   fi
@@ -94,9 +94,9 @@ verify_checksum() {
   asset_name="$(basename "$asset_file")"
 
   if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$(dirname "$asset_file")" && grep "  $asset_name\$" "$sums_file" | sha256sum -c -)
+    (cd "$(dirname "$asset_file")" && grep -F "  $asset_name" "$sums_file" | sha256sum -c -)
   elif command -v shasum >/dev/null 2>&1; then
-    (cd "$(dirname "$asset_file")" && grep "  $asset_name\$" "$sums_file" | shasum -a 256 -c -)
+    (cd "$(dirname "$asset_file")" && grep -F "  $asset_name" "$sums_file" | shasum -a 256 -c -)
   else
     fail "missing prerequisite: sha256sum or shasum"
   fi

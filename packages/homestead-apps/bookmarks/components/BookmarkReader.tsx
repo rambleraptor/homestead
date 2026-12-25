@@ -95,12 +95,14 @@ export function BookmarkReader({ bookmark, mine, onBack, onUpdate, onDelete, onM
         </p>
 
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button asChild size="sm" variant="outline">
-            <a href={bookmark.url} target="_blank" rel="noopener noreferrer" data-testid="bookmark-original">
-              <ExternalLink className="mr-1 size-4" aria-hidden />
-              Original
-            </a>
-          </Button>
+          {/^https?:\/\//i.test(bookmark.url) && (
+            <Button asChild size="sm" variant="outline">
+              <a href={bookmark.url} target="_blank" rel="noopener noreferrer" data-testid="bookmark-original">
+                <ExternalLink className="mr-1 size-4" aria-hidden />
+                Original
+              </a>
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"

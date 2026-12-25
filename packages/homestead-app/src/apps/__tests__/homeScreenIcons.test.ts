@@ -15,7 +15,8 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { appRegistry } from '@/apps/registry';
+import config from '@homestead/config';
+import { withAlwaysInstalled } from '@rambleraptor/homestead-core/apps/core-apps';
 import type { AppConfig } from '@rambleraptor/homestead-core/apps/types';
 
 const PUBLIC_DIR = resolve(__dirname, '../../../public');
@@ -30,7 +31,10 @@ function isUserFacing(app: AppConfig): boolean {
   return !app.web.basePath.startsWith('/superuser');
 }
 
-const userFacing = walk(appRegistry.apps).filter(isUserFacing);
+// Check configured + always-installed apps shipped by this repo, excluding
+// operator-local auto-discovered apps under `apps/` (which may be gitignored
+// and aren't required to commit static PNGs into `public/app-icons/`).
+const userFacing = walk(withAlwaysInstalled(config.apps ?? [])).filter(isUserFacing);
 
 describe('home-screen icons', () => {
   it('covers the apps this instance serves', () => {

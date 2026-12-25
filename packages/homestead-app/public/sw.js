@@ -200,7 +200,9 @@ self.addEventListener('fetch', (event) => {
  * without a share to take.
  */
 async function receiveShare(request, url) {
-  const target = new URL(url.pathname.slice(0, -SHARE_TARGET_SUFFIX.length) || '/', url.origin);
+  const basePath = url.pathname.slice(0, -SHARE_TARGET_SUFFIX.length) || '/';
+  const candidate = new URL(basePath, url.origin);
+  const target = candidate.origin === url.origin ? candidate : new URL('/', url.origin);
   url.searchParams.forEach((value, key) => target.searchParams.set(key, value));
   try {
     const form = await request.formData();

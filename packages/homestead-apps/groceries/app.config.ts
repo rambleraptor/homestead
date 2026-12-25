@@ -6,6 +6,7 @@
 
 import type { AppConfig } from '@rambleraptor/homestead-core/apps/types';
 import { groceriesResources } from './resources';
+import { sectionOf } from './sections';
 
 export const groceriesApp: AppConfig = {
   id: 'groceries',
@@ -26,6 +27,20 @@ export const groceriesApp: AppConfig = {
       },
     },
   },
+  syncs: [
+    {
+      id: 'groceries-shelve',
+      resource: 'grocery',
+      title: 'Put a new grocery item in its section',
+      on: ['create'],
+      // Only an item with a name and no section yet.
+      when: ({ record }) =>
+        typeof record?.name === 'string' &&
+        record.name.trim() !== '' &&
+        !sectionOf(record.category as string | undefined),
+      load: () => import('./syncs/shelve'),
+    },
+  ],
   flags: {
     default_store: {
       type: 'string',

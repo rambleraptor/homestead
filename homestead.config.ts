@@ -11,6 +11,7 @@
  */
 
 import {
+  babyApp,
   bookmarksApp,
   calendarApp,
   creditCardsApp,
@@ -203,6 +204,7 @@ const config: HomesteadConfig = {
     creditCardsApp,
     gamesApp,
     healthApp,
+    babyApp,
   ],
   auth,
   ai,

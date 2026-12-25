@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { delimiter, join } from 'node:path';
-import { appDirsToWatch } from './supervisor.ts';
+import { appDirsToWatch, serverWatchDirs, workspaceDirsToWatch } from './supervisor.ts';
 
 describe('appDirsToWatch', () => {
   test('defaults to <project>/apps', () => {
@@ -26,6 +26,15 @@ describe('appDirsToWatch', () => {
   test('falls back to <project>/apps when the list is empty', () => {
     expect(appDirsToWatch('/srv/home', { HOMESTEAD_APPS_DIRS: ` ${delimiter} ` })).toEqual([
       join('/srv/home', 'apps'),
+    ]);
+  });
+});
+
+describe('serverWatchDirs', () => {
+  test('includes both discovered app dirs and workspace source dirs', () => {
+    expect(serverWatchDirs('/srv/home', {})).toEqual([
+      join('/srv/home', 'apps'),
+      ...workspaceDirsToWatch('/srv/home'),
     ]);
   });
 });

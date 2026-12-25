@@ -13,13 +13,15 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/useAuth';
 import { rememberOAuthReturnUrl } from '../auth/oauthReturn';
 import { aepbase, type OAuthProvider } from '../api/aepbase';
+import { isSafeReturnPath } from '../auth/oauthReturn';
 import { Home, Mail, Lock, AlertCircle, Check, User } from 'lucide-react';
 
 export function Login() {
   const { login, isAuthenticated, isLoading } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const returnUrl = searchParams.get('returnUrl') || '/dashboard';
+  const rawReturnUrl = searchParams.get('returnUrl');
+  const returnUrl = rawReturnUrl && isSafeReturnPath(rawReturnUrl) ? rawReturnUrl : '/dashboard';
 
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -61,7 +63,7 @@ export function Login() {
 
   useEffect(() => {
     if (isAuthenticated && !isLoading) {
-      navigate(decodeURIComponent(returnUrl), { replace: true });
+      navigate(returnUrl, { replace: true });
     }
   }, [isAuthenticated, isLoading, navigate, returnUrl]);
 

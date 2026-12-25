@@ -36,6 +36,10 @@ export function AuthCallback() {
 
   useEffect(() => {
     const params = parseFragment();
+    // Immediately scrub tokens from the address bar / browser history.
+    if (window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
     const accessToken = params.get('access_token') ?? params.get('token');
 
     if (!accessToken) {

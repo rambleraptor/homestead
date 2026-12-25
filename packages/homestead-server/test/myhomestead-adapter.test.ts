@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp, type HomesteadApp } from '../src/app';
+import { syncSchemasToMyHomestead } from '../src/adapter/schema';
 import { syncSchema } from '../src/schema-sync';
 import { __resetMasterKeyCacheForTests } from '../src/security/crypto';
 
@@ -507,5 +508,13 @@ describe('homestead-server thin layer on myhomestead/homestead', () => {
     await reader.cancel().catch(() => {});
     await new Promise((r) => setTimeout(r, 100));
     expect(app.changeFeed.size()).toBe(0);
+  });
+
+  it('re-runs syncSchemasToMyHomestead idempotently and adds newly registered collections', async () => {
+    const second = await syncSchemasToMyHomestead(app.backend, app.registry);
+    expect(second.created).toEqual([]);
+    expect(second.unchanged.length + second.updated.length).toBeGreaterThanOrEqual(
+      app.registry.all().length,
+    );
   });
 });

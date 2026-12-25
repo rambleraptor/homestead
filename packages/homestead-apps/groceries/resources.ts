@@ -27,7 +27,8 @@ export const groceriesResources: ResourceDefinition[] = [
       // grocery persists as unchecked rather than with the field absent.
       checked: { type: 'boolean', default: false },
       // The section of the store the item is shelved in (a `sections.ts` id),
-      // set by `groceries:categorize`. Empty until the list has been sorted.
+      // set when the item is added (the `groceries-shelve` sync) or by
+      // `groceries:categorize`. Empty when no section has been decided.
       category: { type: 'string' },
       notes: { type: 'string' },
       // When a create omits `store`, the engine fills the household's

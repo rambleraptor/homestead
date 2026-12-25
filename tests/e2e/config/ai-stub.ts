@@ -160,8 +160,62 @@ export const STUB_RECIPE_NONE = {
   problem: 'The screenshot shows a finished dish but no ingredients.',
 };
 
+/**
+ * Recipe edit-box markers (`recipes/{id}:propose-edit`): the person's text
+ * carries one, so it's matched as plain text, not base64.
+ */
+export const RECIPE_EDIT_MARKERS = {
+  edit: 'e2e-recipe-edit-browned',
+  none: 'e2e-recipe-edit-nothing',
+} as const;
+
+/** The cookies the recipe-history spec seeds, as the edit box proposes them edited. */
+export const STUB_RECIPE_EDIT = {
+  ingredients: [
+    { line: '2 1/4 cups flour', group: null },
+    { line: '3/4 cup sugar', group: null },
+    { line: '1 cup butter', group: null },
+  ],
+  steps: [
+    'Melt the butter.',
+    'Cook the butter until nutty and brown, then cool 10 minutes.',
+    'Mix in the sugar and flour.',
+    'Chill the dough overnight.',
+    'Bake at 350F for 12 minutes.',
+  ],
+  prep_time: null,
+  cook_time: null,
+  servings: null,
+  method: null,
+  note: 'Brown the butter; less sugar; chill overnight',
+  problem: null,
+};
+
+/** The same cookies unchanged, with the model saying why. */
+export const STUB_RECIPE_EDIT_NONE = {
+  ingredients: [
+    { line: '2 1/4 cups flour', group: null },
+    { line: '1 cup sugar', group: null },
+    { line: '1 cup butter', group: null },
+  ],
+  steps: [
+    'Melt the butter.',
+    'Mix in the sugar and flour.',
+    'Chill the dough for 30 minutes.',
+    'Bake at 350F for 12 minutes.',
+  ],
+  prep_time: null,
+  cook_time: null,
+  servings: null,
+  method: null,
+  note: '',
+  problem: "That doesn't describe a change to the recipe.",
+};
+
 /** Pick the model payload for a request body, marker-first. */
 function payloadForBody(body: string): unknown {
+  if (body.includes(RECIPE_EDIT_MARKERS.none)) return STUB_RECIPE_EDIT_NONE;
+  if (body.includes(RECIPE_EDIT_MARKERS.edit)) return STUB_RECIPE_EDIT;
   const has = (marker: string) => body.includes(Buffer.from(marker).toString('base64'));
   if (has(RECIPE_MARKERS.one)) return STUB_RECIPE_ONE;
   if (has(RECIPE_MARKERS.two)) return STUB_RECIPE_TWO;

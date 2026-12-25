@@ -290,6 +290,18 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
   const events = makeEventsRoute(backend, adapterRegistry, lookupWriteMeta);
 
   const publicApp = new Hono();
+  publicApp.use('*', async (c, next) => {
+    await next();
+    if (!c.res.headers.has('X-Content-Type-Options')) {
+      c.res.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+    if (!c.res.headers.has('X-Frame-Options')) {
+      c.res.headers.set('X-Frame-Options', 'DENY');
+    }
+    if (!c.res.headers.has('Referrer-Policy')) {
+      c.res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+    }
+  });
   publicApp.route('/health', makeHealthRoute(backend));
   publicApp.get('/api/app-version', (c) => c.json({ buildId: spa?.version() ?? '' }));
   publicApp.get('/api/custom-methods', () => customMethodsResponse());

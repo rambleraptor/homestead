@@ -59,6 +59,7 @@ const COLORS: Record<string, string> = {
   pictionary: '#C026D3',
   bridge: '#1D4ED8',
   health: '#DC2626',
+  baby: '#0284C7',
   notes: '#CA8A04',
   bookmarks: '#4F46E5',
   chat: '#0D9488',

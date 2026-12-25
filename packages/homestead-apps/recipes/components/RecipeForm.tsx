@@ -69,6 +69,7 @@ export function RecipeForm({
     steps_text: (initialData?.steps ?? []).join('\n\n'),
     tags: initialData?.tags ?? [],
     image: null as File | null,
+    change_note: '',
   };
 
   const form = useSchemaForm<RecipeFormData>({
@@ -84,6 +85,7 @@ export function RecipeForm({
       method: { id: 'method' },
       steps_text: { id: 'steps' },
       tags: { id: 'tags' },
+      change_note: { id: 'change_note' },
       // Driven by the `steps_text` extra above, not rendered.
       steps: { hidden: true },
     },
@@ -123,6 +125,7 @@ export function RecipeForm({
         servings: String(values.servings ?? '').trim() || undefined,
         tags: tags.length > 0 ? tags : undefined,
         image: (values.image as File | null) ?? undefined,
+        change_note: String(values.change_note ?? '').trim() || undefined,
       };
     },
   });
@@ -425,6 +428,23 @@ export function RecipeForm({
           testId="recipe-tags-input"
         />
       </div>
+
+      {initialData && (
+        <div>
+          <label htmlFor="change_note" className="block text-sm font-medium text-brand-navy mb-1">
+            What changed? <span className="font-normal text-text-muted">(optional)</span>
+          </label>
+          <p className="text-xs text-text-muted mb-1">
+            Saved with this edit in the recipe&apos;s history, so you can see why it changed.
+          </p>
+          <input
+            {...form.register('change_note')}
+            data-testid="recipe-form-change-note"
+            placeholder="Less sugar — it was too sweet"
+            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-accent-terracotta font-body text-sm"
+          />
+        </div>
+      )}
 
       <div className="flex items-center justify-end gap-3 pt-2">
         <button

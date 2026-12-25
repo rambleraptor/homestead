@@ -13,6 +13,7 @@
  * `messages.trash`.
  */
 
+import { randomBytes } from 'node:crypto';
 import type { GmailAuthConfig } from '../../apps/config';
 import {
   EmailProvider,
@@ -172,9 +173,14 @@ function toEmailMessage(msg: GmailMessage): EmailMessage {
   };
 }
 
+/** Strip CR/LF from RFC822 header values to prevent header injection. */
+function sanitizeHeader(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
 /** Encode a header value's addresses list back into a header string. */
 function addressList(addrs: string[]): string {
-  return addrs.join(', ');
+  return addrs.map(sanitizeHeader).join(', ');
 }
 
 /** Build a minimal RFC822 message for `messages.send`. */
@@ -183,12 +189,12 @@ function buildMime(options: SendMessageOptions): string {
   lines.push(`To: ${addressList(options.to)}`);
   if (options.cc?.length) lines.push(`Cc: ${addressList(options.cc)}`);
   if (options.bcc?.length) lines.push(`Bcc: ${addressList(options.bcc)}`);
-  lines.push(`Subject: ${options.subject}`);
+  lines.push(`Subject: ${sanitizeHeader(options.subject)}`);
   lines.push('MIME-Version: 1.0');
 
   const { text, html } = options;
   if (text !== undefined && html !== undefined) {
-    const boundary = 'homestead-boundary-alt';
+    const boundary = `homestead-alt-${randomBytes(16).toString('hex')}`;
     lines.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
     lines.push('');
     lines.push(`--${boundary}`);

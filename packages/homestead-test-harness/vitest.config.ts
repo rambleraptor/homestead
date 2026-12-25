@@ -68,6 +68,9 @@ export default defineConfig({
       AI_PROVIDER: 'openai',
       AI_MODEL: 'stub-model',
       AI_BASE_URL: `${AI_STUB_ORIGIN}/v1`,
+      // No Gemini key unless a spec sets one (with a stand-in for the API): a
+      // key in the developer's shell must not send spec data to Google.
+      GEMINI_API_KEY: '',
       // The stub's 2.5s "observe it running" pause is sized for a browser; the
       // VM polls every few ms, so a fraction of it still catches the spinner.
       AI_STUB_DELAY_MS: '300',

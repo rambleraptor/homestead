@@ -11,6 +11,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export type FetchHandler = (request: Request) => Response | Promise<Response>;
 
+/** Maximum buffered request body size (100 MiB) to prevent pre-auth OOM DoS. */
+const MAX_REQUEST_BODY_BYTES = 100 * 1024 * 1024;
+
 export async function bridge(
   req: IncomingMessage,
   res: ServerResponse,
@@ -29,13 +32,29 @@ export async function bridge(
   const method = req.method ?? 'GET';
   const init: RequestInit = { method, headers };
   if (method !== 'GET' && method !== 'HEAD') {
+    const contentLength = Number(req.headers['content-length'] ?? '0');
+    if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BODY_BYTES) {
+      req.resume();
+      res.statusCode = 413;
+      res.end('Payload Too Large');
+      return;
+    }
     // Buffer the body rather than streaming it through: the node request
     // must be fully consumed even when the handler never reads it (405s,
     // auth rejections), or the next request on the same keep-alive
     // connection can desync.
     const chunks: Buffer[] = [];
+    let totalBytes = 0;
     for await (const chunk of req) {
-      chunks.push(chunk as Buffer);
+      const buf = chunk as Buffer;
+      totalBytes += buf.length;
+      if (totalBytes > MAX_REQUEST_BODY_BYTES) {
+        req.resume();
+        res.statusCode = 413;
+        res.end('Payload Too Large');
+        return;
+      }
+      chunks.push(buf);
     }
     if (chunks.length > 0) init.body = new Uint8Array(Buffer.concat(chunks));
   }
@@ -44,8 +63,9 @@ export async function bridge(
   try {
     response = await fetchFn(new Request(url, init));
   } catch (err) {
+    console.error('[node-http] unhandled fetch error:', err);
     res.statusCode = 500;
-    res.end(err instanceof Error ? err.message : 'internal error');
+    res.end('internal server error');
     return;
   }
 

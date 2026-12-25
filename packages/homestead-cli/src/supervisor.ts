@@ -42,6 +42,31 @@ export function appDirsToWatch(
 }
 
 /**
+ * Workspace source directories in a monorepo checkout whose changes can alter
+ * server-side resource schemas, custom methods, migrations, or permissions.
+ * Ignored cleanly when absent (e.g. standalone `homestead init` projects where
+ * packages live under node_modules).
+ */
+export function workspaceDirsToWatch(projectRoot: string): string[] {
+  return [
+    join(projectRoot, 'packages', 'homestead-apps'),
+    join(projectRoot, 'packages', 'homestead-core'),
+    join(projectRoot, 'packages', 'homestead-server', 'src'),
+  ];
+}
+
+/**
+ * All directories whose changes require restarting the server process so
+ * schema sync, app discovery, and server code stay in sync with the SPA build.
+ */
+export function serverWatchDirs(
+  projectRoot: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  return [...new Set([...appDirsToWatch(projectRoot, env), ...workspaceDirsToWatch(projectRoot)])];
+}
+
+/**
  * Bring the server up and block until a signal (or the server exiting).
  *
  * The server always runs as a runtime child (bun, or node + tsx) resolved
@@ -63,6 +88,7 @@ export async function runStart(
 ): Promise<number> {
   const project = loadProject(projectDir);
   const appDirs = appDirsToWatch(project.root);
+  const watchDirs = serverWatchDirs(project.root);
   const dataDir = opts.dataDir ? resolve(opts.dataDir) : project.dataDir;
   mkdirSync(dataDir, { recursive: true });
   const runtime = findRuntime(project.root);
@@ -171,7 +197,7 @@ export async function runStart(
     appsWatchers.clear();
   };
   const armAppsWatchers = (): void => {
-    for (const dir of appDirs) {
+    for (const dir of watchDirs) {
       if (!existsSync(dir)) {
         appsWatchers.get(dir)?.close();
         appsWatchers.delete(dir);

@@ -116,6 +116,9 @@ export async function startAepbase(): Promise<AepbaseAdminCreds> {
         AI_PROVIDER: 'openai',
         AI_MODEL: 'stub-model',
         AI_BASE_URL: aiBaseUrl,
+        // No Gemini key: one in the developer's shell must not send spec data
+        // (every added grocery asks which section it's in) to Google.
+        GEMINI_API_KEY: '',
         // Encryption at rest on, as on an instance set up with a key: encrypted
         // fields (a gift card's number) refuse writes without one. A fixed test
         // key, not a secret — the VM tier uses the same one.

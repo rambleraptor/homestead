@@ -48,6 +48,8 @@ async function main(argv: string[]): Promise<number> {
       return logoutCmd(rest);
     case 'profiles':
       return profilesCmd(rest);
+    case 'tokens':
+      return tokensCmd(rest);
     case 'admin':
       return adminCmd(rest);
     case 'key':
@@ -66,6 +68,7 @@ async function main(argv: string[]): Promise<number> {
 }
 
 type CliOptions = NonNullable<ParseArgsConfig['options']>;
+type ParsedValues = Record<string, string | boolean | (string | boolean)[] | undefined>;
 
 /**
  * parseArgs in strict mode, with errors turned into a printed message +
@@ -75,11 +78,11 @@ function parse(
   args: string[],
   options: CliOptions,
   { positionals = false } = {},
-): { values: Record<string, string | boolean | undefined>; positionals: string[] } | null {
+): { values: ParsedValues; positionals: string[] } | null {
   try {
     const parsed = parseArgs({ args, options, strict: true, allowPositionals: positionals });
     return {
-      values: parsed.values as Record<string, string | boolean | undefined>,
+      values: parsed.values as ParsedValues,
       positionals: parsed.positionals,
     };
   } catch (err) {
@@ -173,6 +176,63 @@ async function profilesCmd(args: string[]): Promise<number> {
     return 1;
   }
   return listProfiles();
+}
+
+async function tokensCmd(args: string[]): Promise<number> {
+  const parsed = parse(
+    args,
+    {
+      name: { type: 'string' },
+      scope: { type: 'string', multiple: true },
+      expires: { type: 'string' },
+      profile: { type: 'string' },
+      server: { type: 'string' },
+      'server-url': { type: 'string' },
+      token: { type: 'string' },
+      email: { type: 'string' },
+      password: { type: 'string' },
+      json: { type: 'boolean', default: false },
+      raw: { type: 'boolean', default: false },
+    },
+    { positionals: true },
+  );
+  if (!parsed) return 1;
+
+  const { createTokenCmd, listTokensCmd, revokeTokenCmd } = await import('./tokens.ts');
+  const [action, target] = parsed.positionals;
+  const auth = {
+    profile: strFlag(parsed.values.profile),
+    server: strFlag(parsed.values.server) ?? strFlag(parsed.values['server-url']),
+    token: strFlag(parsed.values.token),
+    email: strFlag(parsed.values.email),
+    password: strFlag(parsed.values.password),
+  };
+
+  if (!action || action === 'list') {
+    return listTokensCmd({ ...auth, json: parsed.values.json === true });
+  }
+  if (action === 'create') {
+    return createTokenCmd({
+      ...auth,
+      name: strFlag(parsed.values.name) ?? target,
+      scopes: strArrayFlag(parsed.values.scope),
+      expires: strFlag(parsed.values.expires),
+      json: parsed.values.json === true,
+      raw: parsed.values.raw === true,
+    });
+  }
+  if (action === 'revoke' || action === 'delete') {
+    return revokeTokenCmd({
+      ...auth,
+      id: target,
+      json: parsed.values.json === true,
+    });
+  }
+
+  console.error(
+    `unknown tokens action ${JSON.stringify(action)} (expected "list", "create", or "revoke")`,
+  );
+  return 1;
 }
 
 async function initCmd(args: string[]): Promise<number> {
@@ -329,7 +389,7 @@ function setupEncryption(): void {
  * `--ai-model` / `--ai-key-env` override the model / key env var throughout.
  */
 async function resolveAiChoice(
-  values: Record<string, string | boolean | undefined>,
+  values: ParsedValues,
   dir: string,
   interactive: boolean,
 ): Promise<AiChoice | undefined> {
@@ -381,7 +441,7 @@ async function resolveAiChoice(
  * an unknown app name) so the caller can print the error and exit 1.
  */
 async function resolveAppsChoice(
-  values: Record<string, string | boolean | undefined>,
+  values: ParsedValues,
   interactive: boolean,
 ): Promise<CatalogApp[]> {
   if (values['no-apps'] === true) return [];
@@ -609,6 +669,7 @@ function printUsage(): void {
       '  homestead login             Log in to a server and save a profile (creds for `resources`).',
       '  homestead logout            Revoke + remove a saved login profile.',
       '  homestead profiles [use L]  List saved profiles, or repoint the default to profile L.',
+      '  homestead tokens [...]      Create, list, or revoke personal access tokens (PATs).',
       '  homestead admin reset-password  Rotate the superuser password (prints the new one).',
       '  homestead key generate      Create a master key for encryption-at-rest (writes ~/.homestead/master.key).',
       '  homestead key show          Print the resolved master key (for backing up to a password manager).',
@@ -656,6 +717,13 @@ function printUsage(): void {
       '  --token=TOKEN               Bearer token, overriding any stored profile.',
       '  --email=EMAIL --password=PW Log in fresh, overriding any stored profile.',
       '',
+      'Flags for `tokens`:',
+      '  homestead tokens [list] [--json]',
+      '  homestead tokens create <name> --scope=SPEC [--scope=SPEC ...] [--expires=ISO|30d] [--raw|--json]',
+      '  homestead tokens revoke <id>',
+      '  Scope syntax: [deny:]<read|write|manage>:<all|app:<slug>|collection:<type>[:<filter>]>',
+      '  Auth flags:   --profile=LABEL | --server=URL | --token=TOKEN | --email=EMAIL --password=PW',
+      '',
       'Flags for `key`:',
       '  --file=PATH                 Key file location (default ~/.homestead/master.key).',
       '  --force                     Overwrite an existing key (destroys access to data under the old key).',
@@ -683,7 +751,7 @@ function printUsage(): void {
   );
 }
 
-function numFlag(v: string | boolean | undefined, def: number): number {
+function numFlag(v: string | boolean | (string | boolean)[] | undefined, def: number): number {
   if (typeof v === 'string') {
     const n = Number(v);
     if (Number.isFinite(n)) return n;
@@ -691,8 +759,14 @@ function numFlag(v: string | boolean | undefined, def: number): number {
   return def;
 }
 
-function strFlag(v: string | boolean | undefined): string | undefined {
+function strFlag(v: string | boolean | (string | boolean)[] | undefined): string | undefined {
   return typeof v === 'string' ? v : undefined;
+}
+
+function strArrayFlag(v: string | boolean | (string | boolean)[] | undefined): string[] {
+  if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string');
+  if (typeof v === 'string') return [v];
+  return [];
 }
 
 process.exit(await main(process.argv.slice(2)));

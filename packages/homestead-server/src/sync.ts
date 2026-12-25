@@ -265,8 +265,8 @@ export function createSyncWorker(
     const actor =
       typeof rawActor === 'string' && rawActor
         ? rawActor.includes('/')
-          ? rawActor.slice(rawActor.lastIndexOf('/') + 1)
-          : rawActor
+          ? rawActor
+          : `users/${rawActor}`
         : null;
 
     const admin = mintAdminToken(backend);

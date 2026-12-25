@@ -123,6 +123,11 @@ function localDayKey(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+/** Local calendar day key (`YYYY-MM-DD`) for when a note was written. */
+export function dayKeyFor(note: Pick<Note, 'written_at' | 'create_time'>): string {
+  return localDayKey(new Date(writtenAt(note)));
+}
+
 /** "Today", "Yesterday", "Tue, Nov 3", or "Tue, Nov 3, 2025" outside this year. */
 export function dayLabel(date: Date, now: Date = new Date()): string {
   const key = localDayKey(date);

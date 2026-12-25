@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { NotebookPen, Search, X } from 'lucide-react';
 import { useFillPage } from '@rambleraptor/homestead-core/layout/pageFill';
+import { useLeavingRows } from '@rambleraptor/homestead-core/shared/hooks/useLeavingRows';
 import { useMediaQuery } from '@rambleraptor/homestead-core/shared/hooks/useMediaQuery';
 import {
   readDeviceDraft,
@@ -16,11 +17,19 @@ import { Skeleton } from '@rambleraptor/homestead-core/shared/components/Skeleto
 import { useToast } from '@rambleraptor/homestead-core/shared/components/ToastProvider';
 import { Button } from '@rambleraptor/homestead-core/shared/components/ui/button';
 import { Input } from '@rambleraptor/homestead-core/shared/components/ui/input';
+import { cn } from '@rambleraptor/homestead-core/shared/lib/utils';
 import { useCreateNote } from '../hooks/useCreateNote';
 import { useDeleteNote } from '../hooks/useDeleteNote';
 import { useNotes } from '../hooks/useNotes';
 import { useUpdateNote } from '../hooks/useUpdateNote';
-import { COMPOSE_DRAFT, COMPOSE_PARAM, groupByDay, matchesQuery, writtenAt } from '../notes';
+import {
+  COMPOSE_DRAFT,
+  COMPOSE_PARAM,
+  dayKeyFor,
+  groupByDay,
+  matchesQuery,
+  writtenAt,
+} from '../notes';
 import { NOTES } from '../resources';
 import type { Note } from '../types';
 import { NoteComposer } from './NoteComposer';
@@ -29,6 +38,25 @@ import { NoteRow } from './NoteRow';
 /** How many notes render at first, and how many more each step back in time adds. */
 const PAGE_SIZE = 100;
 const NOTE_COLLECTIONS = [NOTES] as const;
+
+/**
+ * Sticky day divider for a group of notes. Captures `entering` once on mount
+ * so a brand-new day ("Today" on the first note of the day) rises in cleanly
+ * alongside its note without flickering on later re-renders.
+ */
+function DayHeader({ label, entering }: { label: string; entering: boolean }) {
+  const [shouldEnter] = useState(entering);
+  return (
+    <h2
+      className={cn(
+        'sticky top-0 z-10 -mx-1 bg-surface-white/90 px-1 py-1 text-xs font-semibold uppercase tracking-wide text-text-muted backdrop-blur',
+        shouldEnter && 'animate-field-rise',
+      )}
+    >
+      {label}
+    </h2>
+  );
+}
 
 /**
  * The notebook: every note in one stream, oldest at the top and the newest
@@ -72,14 +100,38 @@ export function NotesHome() {
   // page doesn't jump; or 0 to land at the bottom (on load, a new note, a search).
   const anchorFromBottom = useRef(0);
 
+  const notes = notesQuery.data ?? [];
   const matching = useMemo(
-    () => (notesQuery.data ?? []).filter((note) => matchesQuery(note, query)),
-    [notesQuery.data, query],
+    () => notes.filter((note) => matchesQuery(note, query)),
+    [notes, query],
   );
   // `matching` is newest first; the stream shows the newest `visibleCount`.
   const hiddenCount = Math.max(0, matching.length - visibleCount);
   const hasEarlier = hiddenCount > 0;
-  const groups = useMemo(() => groupByDay(matching.slice(0, visibleCount)), [matching, visibleCount]);
+  const visibleNotes = useMemo(() => matching.slice(0, visibleCount), [matching, visibleCount]);
+  const { rows, leave, release } = useLeavingRows(visibleNotes);
+  const exitingIds = useMemo(
+    () => new Set(rows.filter((row) => row.exiting).map((row) => row.item.id)),
+    [rows],
+  );
+  const groups = useMemo(() => groupByDay(rows.map((row) => row.item)), [rows]);
+
+  // Track which notes and days have already been painted so only newly written
+  // (or undone) notes and brand-new day headers rise into place — never the
+  // initial load, search results, or older notes revealed by "Show earlier".
+  const hydratedRef = useRef(false);
+  const knownIdsRef = useRef<Set<string>>(new Set());
+  const knownDaysRef = useRef<Set<string>>(new Set());
+  const hydrated = hydratedRef.current;
+  const knownIds = knownIdsRef.current;
+  const knownDays = knownDaysRef.current;
+
+  useEffect(() => {
+    if (notesQuery.isLoading || notesQuery.isError) return;
+    hydratedRef.current = true;
+    knownIdsRef.current = new Set(notes.map((note) => note.id));
+    knownDaysRef.current = new Set(notes.map((note) => dayKeyFor(note)));
+  }, [notes, notesQuery.isLoading, notesQuery.isError]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -124,6 +176,7 @@ export function NotesHome() {
     updateNote.mutateAsync({ id, data });
 
   const remove = (note: Note) => {
+    leave(note);
     deleteNote.mutate(note.id);
     toast.undo('Note deleted', () =>
       createNote.mutate({
@@ -135,8 +188,6 @@ export function NotesHome() {
       }),
     );
   };
-
-  const notes = notesQuery.data ?? [];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="notes-home">
@@ -194,13 +245,13 @@ export function NotesHome() {
               onRetry={() => void notesQuery.refetch()}
               title="Couldn't load your notes"
             />
-          ) : notes.length === 0 ? (
+          ) : notes.length === 0 && rows.length === 0 ? (
             <EmptyState
               icon={NotebookPen}
               title="Your notebook is empty"
               description="Jot anything down below — a phone number, an idea, a reminder. Add #tags to find things later."
             />
-          ) : matching.length === 0 ? (
+          ) : matching.length === 0 && rows.length === 0 ? (
             <p className="py-8 text-center text-text-muted" data-testid="notes-no-matches">
               No notes match “{query}”.
             </p>
@@ -220,20 +271,24 @@ export function NotesHome() {
               )}
               {groups.map((group) => (
                 <section key={group.key} aria-label={group.label} data-testid={`notes-day-${group.key}`}>
-                  <h2 className="sticky top-0 z-10 -mx-1 bg-surface-white/90 px-1 py-1 text-xs font-semibold uppercase tracking-wide text-text-muted backdrop-blur">
-                    {group.label}
-                  </h2>
+                  <DayHeader label={group.label} entering={hydrated && !knownDays.has(group.key)} />
                   <ol>
-                    {group.notes.map((note) => (
-                      <NoteRow
-                        key={note.id}
-                        note={note}
-                        pending={pendingIds.has(note.id)}
-                        onTag={(tag) => search(`#${tag}`)}
-                        onUpdate={update}
-                        onDelete={remove}
-                      />
-                    ))}
+                    {group.notes.map((note) => {
+                      const exiting = exitingIds.has(note.id);
+                      return (
+                        <NoteRow
+                          key={note.id}
+                          note={note}
+                          pending={pendingIds.has(note.id)}
+                          entering={hydrated && !knownIds.has(note.id)}
+                          exiting={exiting}
+                          onExited={() => release(note.id)}
+                          onTag={(tag) => search(`#${tag}`)}
+                          onUpdate={update}
+                          onDelete={remove}
+                        />
+                      );
+                    })}
                   </ol>
                 </section>
               ))}

@@ -7,8 +7,9 @@
  * item's `category`. Reads and writes as the caller, so it sorts the items they
  * can see and change.
  *
- * It is a pass over the list rather than a step in adding an item: adding stays
- * a name and Enter, and the list is sorted when someone asks.
+ * A new item is put in its section as it is added (`syncs/shelve.ts`); this is
+ * the pass over the whole list, for items added before there was a key, or
+ * whose section should be decided again.
  */
 
 import type { CustomMethodHandler } from '@rambleraptor/homestead-core/resources/types';
@@ -18,10 +19,9 @@ import {
   decideChoices,
   DecisionsError,
   isDecisionsConfigured,
-  type ChoiceQuestion,
 } from '@rambleraptor/homestead-core/server/ai/decisions';
 import { GROCERIES } from '../resources';
-import { STORE_SECTIONS } from '../sections';
+import { SHELVING_INPUT, sectionQuestion } from '../shelving.server';
 
 interface GroceryRecord {
   id: string;
@@ -29,20 +29,8 @@ interface GroceryRecord {
   category?: string;
 }
 
-const CRITERIA = Object.fromEntries(STORE_SECTIONS.map((s) => [s.id, s.description]));
-/** Item names are short; a pasted essay shouldn't become the question. */
-const MAX_NAME_LENGTH = 200;
 /** Updates in flight at once. */
 const WRITE_CONCURRENCY = 8;
-
-function questionFor(name: string): ChoiceQuestion {
-  return {
-    instructions:
-      'Which section of a grocery store would a shopper find this shopping-list item in? ' +
-      `Ignore any quantity. The item: ${JSON.stringify(name.slice(0, MAX_NAME_LENGTH))}`,
-    criteria: CRITERIA,
-  };
-}
 
 const handler: CustomMethodHandler = async ({ auth }) => {
   if (!isDecisionsConfigured()) {
@@ -60,11 +48,11 @@ const handler: CustomMethodHandler = async ({ auth }) => {
 
   // Keyed by position: the API's question keys are short ASCII, record ids needn't be.
   const questions = Object.fromEntries(
-    items.map((item, index) => [`i${index}`, questionFor(item.name!.trim())]),
+    items.map((item, index) => [`i${index}`, sectionQuestion(item.name!.trim())]),
   );
   let answers: Awaited<ReturnType<typeof decideChoices>>;
   try {
-    answers = await decideChoices("Items on a household's grocery shopping list.", questions);
+    answers = await decideChoices(SHELVING_INPUT, questions);
   } catch (err) {
     if (err instanceof DecisionsError) return problemResponse(UPSTREAM_FAILED, err.message);
     throw err;

@@ -227,8 +227,12 @@ class AuthStore {
   private persist(): void {
     if (typeof window === 'undefined') return;
     const set = (key: string, value: string | null) => {
-      if (value) window.localStorage.setItem(key, value);
-      else window.localStorage.removeItem(key);
+      try {
+        if (value) window.localStorage.setItem(key, value);
+        else window.localStorage.removeItem(key);
+      } catch {
+        // Storage blocked or quota exceeded — keep session in memory.
+      }
     };
     set(AUTH_TOKEN_KEY, this._token);
     set(AUTH_REFRESH_KEY, this._refreshToken);

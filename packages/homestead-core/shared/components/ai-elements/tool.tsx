@@ -22,7 +22,11 @@ import {
 import type { ComponentProps, ReactNode } from "react";
 import { isValidElement } from "react";
 
-import { CodeBlock } from "./code-block";
+const PlainCodeBlock = ({ code }: { code: string }) => (
+  <pre className="overflow-x-auto whitespace-pre-wrap break-words p-3 font-mono text-xs leading-relaxed">
+    <code>{code}</code>
+  </pre>
+);
 
 export type ToolProps = ComponentProps<typeof Collapsible>;
 
@@ -127,7 +131,7 @@ export const ToolInput = ({ className, input, ...props }: ToolInputProps) => (
       Parameters
     </h4>
     <div className="rounded-md bg-muted/50">
-      <CodeBlock code={JSON.stringify(input, null, 2) ?? ""} language="json" />
+      <PlainCodeBlock code={JSON.stringify(input, null, 2) ?? ""} />
     </div>
   </div>
 );
@@ -150,11 +154,9 @@ export const ToolOutput = ({
   let Output = <div>{output as ReactNode}</div>;
 
   if (typeof output === "object" && !isValidElement(output)) {
-    Output = (
-      <CodeBlock code={JSON.stringify(output, null, 2)} language="json" />
-    );
+    Output = <PlainCodeBlock code={JSON.stringify(output, null, 2)} />;
   } else if (typeof output === "string") {
-    Output = <CodeBlock code={output} language="json" />;
+    Output = <PlainCodeBlock code={output} />;
   }
 
   return (

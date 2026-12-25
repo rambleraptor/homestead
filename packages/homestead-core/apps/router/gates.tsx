@@ -35,7 +35,7 @@ export function wrapWithGate(gateName: string, appId: string, children: ReactNod
     const [, verb, resourceType] = gateName.split(':');
     if (verb && resourceType) {
       return (
-        <PermissionGate verb={verb as Verb} resourceType={resourceType}>
+        <PermissionGate verb={verb as Verb} resourceType={resourceType} appId={appId}>
           {children}
         </PermissionGate>
       );

@@ -64,4 +64,14 @@ packages/homestead-cli/.build/
 # Backup archives and the data dir a restore renames aside — real instance
 # data, from running `homestead backup` / `homestead restore` in a checkout.
 homestead-backup-*.tar.gz
+homestead-backup-*.tar.gz.enc
 *.pre-restore-*
+
+# Live instance data & local state (never commit databases, keys, or tfstate)
+/data/
+/pocketbase/
+aepbase/terraform/terraform.tfstate
+aepbase/terraform/terraform.tfstate.backup
+
+# Local / private auto-discovered apps (<project>/apps/<name>/app.homestead.ts)
+/apps/
