@@ -30,7 +30,6 @@ import {
 } from '@rambleraptor/homestead-core/server/sync-now/method';
 import { getResourceCustomMethod, getAllResourceCustomMethods } from '../app-registry';
 import type { MyHomesteadBackend } from '../backend/process';
-import { handleCrudWithIndexing } from '../routes/file-index-trigger';
 import { injectCustomMethods } from '../routes/openapi-custom-methods';
 import { validatePassword } from '../security/password';
 import { ensureAepId, generateId } from '../security/time';
@@ -46,6 +45,7 @@ import {
   versionedUpdateTime,
 } from './fields';
 import { filterRecordsLocally, needsLocalFilter } from './filter';
+import { enforceOnDeleteRestrict, toWildcardCollectionPath } from './on-delete';
 import {
   bareId,
   mapBackendUser,
@@ -105,21 +105,12 @@ export interface AepAdapterDeps {
   backend: MyHomesteadBackend;
   registry: AdapterRegistry;
   permissions: AdapterPermissions;
-  /** Optional observer invoked after a committed create/update/delete (used by local pull-sync triggers). */
-  onRecordChanged?: (event: {
-    op: 'create' | 'update' | 'delete';
-    singular: string;
-    path: string;
-    record?: Record<string, unknown>;
-    origin?: string;
-  }) => void;
 }
 
 export class MyHomesteadAdapter {
   readonly backend: MyHomesteadBackend;
   readonly registry: AdapterRegistry;
   readonly permissions: AdapterPermissions;
-  private onRecordChanged?: AepAdapterDeps['onRecordChanged'];
   private readonly inFlightWrites = new Set<Promise<unknown>>();
   private readonly recentWrites = new Map<
     string,
@@ -130,11 +121,6 @@ export class MyHomesteadAdapter {
     this.backend = deps.backend;
     this.registry = deps.registry;
     this.permissions = deps.permissions;
-    this.onRecordChanged = deps.onRecordChanged;
-  }
-
-  setChangeObserver(fn: AepAdapterDeps['onRecordChanged']): void {
-    this.onRecordChanged = fn;
   }
 
   recordRecentWrite(
@@ -984,12 +970,44 @@ export class MyHomesteadAdapter {
 
       const includeRaw = searchParams.get('include');
       const rawFilter = searchParams.get('filter') ?? '';
-      const runFilterLocally = Boolean(rawFilter) && needsLocalFilter(rawFilter, reg);
+      let runFilterLocally = Boolean(rawFilter) && needsLocalFilter(rawFilter, reg);
 
       let results: Array<Record<string, unknown>> = [];
       let nextPageToken: string | undefined;
 
+      if (!runFilterLocally) {
+        const forwardParams = new URLSearchParams();
+        searchParams.forEach((v, k) => {
+          if (k === 'include') return;
+          if (k === 'filter' || k === 'order_by') {
+            forwardParams.set(k, translateFilterFields(v));
+          } else {
+            forwardParams.set(k, v);
+          }
+        });
+        const qs = forwardParams.toString();
+        const res = await this.backend.rawFetch(
+          `/v1/${resolved.backendPath}${qs ? `?${qs}` : ''}`,
+          { token },
+        );
+        if (res.status === 400 && rawFilter) {
+          // Older `myhomestead` builds that don't yet support a newer filter
+          // operator return 400; fall back transparently to in-process CEL.
+          runFilterLocally = true;
+        } else {
+          if (!res.ok) return mapBackendError(res);
+          const data = (await res.json()) as {
+            results?: Array<Record<string, unknown>>;
+            next_page_token?: string;
+          };
+          results = (data.results ?? []).map((r) => transformReadRecord(reg, r));
+          nextPageToken = data.next_page_token;
+        }
+      }
+
       if (runFilterLocally) {
+        results = [];
+        nextPageToken = undefined;
         let pageToken = '';
         for (let page = 0; page < 20; page++) {
           const params = new URLSearchParams({ max_page_size: '200' });
@@ -1012,28 +1030,6 @@ export class MyHomesteadAdapter {
           pageToken = data.next_page_token;
         }
         results = filterRecordsLocally(results, rawFilter);
-      } else {
-        const forwardParams = new URLSearchParams();
-        searchParams.forEach((v, k) => {
-          if (k === 'include') return;
-          if (k === 'filter' || k === 'order_by') {
-            forwardParams.set(k, translateFilterFields(v));
-          } else {
-            forwardParams.set(k, v);
-          }
-        });
-        const qs = forwardParams.toString();
-        const res = await this.backend.rawFetch(
-          `/v1/${resolved.backendPath}${qs ? `?${qs}` : ''}`,
-          { token },
-        );
-        if (!res.ok) return mapBackendError(res);
-        const data = (await res.json()) as {
-          results?: Array<Record<string, unknown>>;
-          next_page_token?: string;
-        };
-        results = (data.results ?? []).map((r) => transformReadRecord(reg, r));
-        nextPageToken = data.next_page_token;
       }
 
       if (includeRaw && results.length > 0) {
@@ -1174,13 +1170,6 @@ export class MyHomesteadAdapter {
       }
 
       const transformed = transformReadRecord(reg, createdRaw);
-      this.onRecordChanged?.({
-        op: 'create',
-        singular: reg.def.singular,
-        path: publicPath,
-        record: transformed,
-        origin: originHeader,
-      });
       return Response.json(transformed, { status: 201 });
     }
 
@@ -1265,13 +1254,6 @@ export class MyHomesteadAdapter {
       }
 
       const transformed = transformReadRecord(reg, updatedRaw);
-      this.onRecordChanged?.({
-        op: 'update',
-        singular: reg.def.singular,
-        path: resolved.publicPath,
-        record: transformed,
-        origin: originHeader,
-      });
       return Response.json(transformed);
     }
 
@@ -1279,7 +1261,13 @@ export class MyHomesteadAdapter {
     if (method === 'DELETE' && !resolved.isCollection) {
       const recordId = resolved.recordId!;
       const caller = await this.authenticateToken(token);
-      await this.enforceOnDeleteReferences(reg, recordId, resolved.publicPath, token);
+      await enforceOnDeleteRestrict(
+        this.backend,
+        this.registry,
+        reg,
+        recordId,
+        resolved.publicPath,
+      );
 
       this.recordRecentWrite(
         resolved.publicPath,
@@ -1298,12 +1286,6 @@ export class MyHomesteadAdapter {
         await this.permissions.mirrorAccessGrantDelete(recordId);
       }
 
-      this.onRecordChanged?.({
-        op: 'delete',
-        singular: reg.def.singular,
-        path: resolved.publicPath,
-        origin: originHeader,
-      });
       return Response.json({});
     }
 
@@ -1352,65 +1334,6 @@ export class MyHomesteadAdapter {
       }
     }
     return HOUSEHOLD_GROUP_ID;
-  }
-
-  /** Enforce `reference.onDelete` (`restrict`, `set-null`, `cascade`) across collections. */
-  private async enforceOnDeleteReferences(
-    targetReg: RegisteredResource,
-    targetId: string,
-    targetPath: string,
-    _token: string,
-  ): Promise<void> {
-    const inbound = this.registry.inboundReferencesTo(targetReg.def.singular);
-    for (const ref of inbound) {
-      if (!ref.onDelete) continue;
-      const fromReg = this.registry.getBySingular(ref.fromSingular);
-      if (!fromReg) continue;
-
-      // Wildcard path for nested referrers so every parent is scanned.
-      const listUrl = `/v1/${toWildcardCollectionPath(fromReg.backendCollectionKey)}?max_page_size=200`;
-      const res = await this.backend.rawFetch(listUrl);
-      if (!res.ok) continue;
-      const data = (await res.json()) as { results?: Array<Record<string, unknown>> };
-      const matching = (data.results ?? []).filter((row) => {
-        const val = row[ref.field];
-        if (ref.isArray && Array.isArray(val)) {
-          return val.some((x) => x === targetId || x === targetPath);
-        }
-        return val === targetId || val === targetPath;
-      });
-      if (matching.length === 0) continue;
-
-      if (ref.onDelete === 'restrict') {
-        throw new AdapterValidationError(
-          409,
-          `cannot delete ${targetReg.def.singular} "${targetId}": referenced by ${fromReg.def.plural}.${ref.field}`,
-        );
-      }
-      if (ref.onDelete === 'set-null') {
-        for (const row of matching) {
-          const patch = ref.isArray
-            ? {
-                [ref.field]: (row[ref.field] as unknown[]).filter(
-                  (x) => x !== targetId && x !== targetPath,
-                ),
-              }
-            : { [ref.field]: null };
-          await this.backend.rawFetch(`/v1/${String(row.path)}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/merge-patch+json' },
-            body: JSON.stringify(patch),
-          });
-        }
-      }
-      if (ref.onDelete === 'cascade') {
-        for (const row of matching) {
-          await this.backend.rawFetch(`/v1/${String(row.path)}?force=true`, {
-            method: 'DELETE',
-          });
-        }
-      }
-    }
   }
 
   /**
@@ -1583,21 +1506,9 @@ export class MyHomesteadAdapter {
   }
 }
 
-function toWildcardCollectionPath(collectionKey: string): string {
-  const parts = collectionKey.split('/');
-  if (parts.length <= 1) return collectionKey;
-  const segs: string[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    segs.push(parts[i]!);
-    if (i < parts.length - 1) segs.push('-');
-  }
-  return segs.join('/');
-}
-
 /**
  * Build the Hono sub-app mounted at `/api/aep`, composing:
  *  - OpenAPI custom-method injection
- *  - AI file-field text-extraction trigger (writes `<field>_text` for `myhomestead` hybrid search)
  *  - AEP-136 custom-method dispatcher
  *  - `MyHomesteadAdapter` passthrough to `myhomestead/homestead`
  */
@@ -1626,9 +1537,6 @@ export function makeAepGateway(adapter: MyHomesteadAdapter): Hono {
       });
       return Response.json(doc);
     }
-
-    const indexed = await handleCrudWithIndexing(c.req.raw, path, passthrough);
-    if (indexed) return indexed;
 
     return dispatchCustomMethod({
       request: c.req.raw,

@@ -1,17 +1,20 @@
 /**
  * Thin-layer CEL filter fallback for expressions not yet supported by
- * `myhomestead/homestead`'s SQL filter compiler (`crates/core/src/filter.rs`),
- * such as `field.contains("...")`, `contains(field, "...")`, `.startsWith(...)`,
- * `.endsWith(...)`, `value in field`, or filters over encrypted/JSON-encoded fields.
+ * `myhomestead/homestead`'s SQL filter compiler (`crates/core/src/filter.rs`):
+ *   - `.matches(...)`, `.exists(...)`, `.all(...)`
+ *   - Legacy function-call `contains(field, "...")`, `startsWith(field, "...")`, `endsWith(field, "...")`
+ *   - Filters referencing encrypted or JSON-encoded fields
  *
- * Plain comparison filters (`==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`)
- * continue to be pushed down directly to `myhomestead` SQL.
+ * All standard comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`),
+ * `has(field)`, `field.contains(...)`, `field.startsWith(...)`,
+ * `field.endsWith(...)`, `value in array_field`, and `field in [...]` push
+ * down directly to `myhomestead` SQL.
  */
 
 import type { RegisteredResource } from './registry';
 
 const LOCAL_FILTER_PATTERN =
-  /\.(contains|startsWith|endsWith|matches|exists|all)\s*\(|\bcontains\s*\(|\bin\b/;
+  /\.(matches|exists|all)\s*\(|(?<!\.)\b(contains|startsWith|endsWith)\s*\(/;
 
 /** True when a filter cannot be forwarded directly to `myhomestead`'s SQL compiler. */
 export function needsLocalFilter(filter: string, reg: RegisteredResource): boolean {
