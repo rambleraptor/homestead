@@ -45,7 +45,11 @@ import {
   versionedUpdateTime,
 } from './fields';
 import { filterRecordsLocally, needsLocalFilter } from './filter';
-import { enforceOnDeleteRestrict, toWildcardCollectionPath } from './on-delete';
+import {
+  applyOnDeleteCleanup,
+  enforceOnDeleteRestrict,
+  toWildcardCollectionPath,
+} from './on-delete';
 import {
   bareId,
   mapBackendUser,
@@ -1285,6 +1289,17 @@ export class MyHomesteadAdapter {
       if (reg.def.singular === 'access-grant') {
         await this.permissions.mirrorAccessGrantDelete(recordId);
       }
+      // Run idempotent `set-null`/`cascade` cleanup inline for immediate
+      // read-after-write consistency; the `homestead-layer` Pull Worker's
+      // `after_delete` hook also runs it durably for direct MCP/CLI deletes
+      // and crash recovery.
+      await applyOnDeleteCleanup(
+        this.backend,
+        this.registry,
+        reg,
+        recordId,
+        resolved.publicPath,
+      );
 
       return Response.json({});
     }

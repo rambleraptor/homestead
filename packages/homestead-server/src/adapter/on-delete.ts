@@ -4,9 +4,10 @@
  *
  * - `enforceOnDeleteRestrict` runs synchronously before a `DELETE` so a
  *   referenced record fails fast with `409`.
- * - `applyOnDeleteCleanup` runs idempotently inside the `homestead-layer`
- *   Pull Worker's durable `after_delete` hook so `set-null` and `cascade`
- *   cleanup executes reliably across SPA, CLI, and MCP deletes alike.
+ * - `applyOnDeleteCleanup` runs idempotently both inline on gateway `DELETE`
+ *   (for immediate read-after-write consistency) and inside the
+ *   `homestead-layer` Pull Worker's durable `after_delete` hook (for direct
+ *   `myhomestead` MCP/CLI deletes and crash recovery).
  */
 
 import type { MyHomesteadBackend } from '../backend/process';
