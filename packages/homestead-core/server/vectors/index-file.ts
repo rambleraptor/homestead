@@ -1,8 +1,8 @@
 /**
  * The generic "index a file field" pipeline — the platform-level equivalent of
  * the documents app's `classify`, but for any resource's `ai`-enabled file
- * field. Triggered behind the scenes by the `/api/aep` gateway on upload (see
- * `homestead-server/src/routes/file-index-trigger.ts`), it:
+ * field. Triggered durably by the `homestead-layer` `myhomestead` Pull Worker
+ * (see `homestead-server/src/sync.ts`), it:
  *
  *   1. downloads the stored file (over loopback, as the caller),
  *   2. extracts its full text (a vision model for PDFs/images; a plain decode

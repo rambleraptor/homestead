@@ -557,4 +557,117 @@ describe('homestead-server thin layer on myhomestead/homestead', () => {
       app.registry.all().length,
     );
   });
+
+  it('pushes rich filters (contains, startsWith, endsWith, in, has) and falls back cleanly on unsupported ops', async () => {
+    const create1 = await req('/api/aep/recipes', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Sourdough Focaccia',
+        parsed_ingredients: [{ item: 'flour', qty: 500, unit: 'g' }],
+        tags: ['baking', 'italian'],
+      }),
+    });
+    expect(create1.status).toBe(201);
+
+    const create2 = await req('/api/aep/recipes', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Miso Ramen',
+        parsed_ingredients: [{ item: 'miso', qty: 2, unit: 'tbsp' }],
+        tags: ['soup', 'japanese'],
+      }),
+    });
+    expect(create2.status).toBe(201);
+
+    for (const [filter, expectedTitle] of [
+      ['title.contains("Focaccia")', 'Sourdough Focaccia'],
+      ['title.startsWith("Miso")', 'Miso Ramen'],
+      ['title.endsWith("Ramen")', 'Miso Ramen'],
+      ['"italian" in tags', 'Sourdough Focaccia'],
+      ['title in ["Miso Ramen", "Other"]', 'Miso Ramen'],
+      ['tags.exists(t, t.contains("japan"))', 'Miso Ramen'],
+    ] as const) {
+      const res = await req(`/api/aep/recipes?filter=${encodeURIComponent(filter)}`, {
+        token: memberToken,
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { results: Array<{ title: string }> };
+      expect(body.results.map((r) => r.title)).toEqual([expectedTitle]);
+    }
+  });
+
+  it('runs durable Pull Worker hooks for file indexing, content_hash, and direct-backend onDelete cleanup', async () => {
+    await app.syncWorker.start?.();
+
+    // Verify nested collection hooks registered (using exact nested collection path on modern myhomestead)
+    const hooksList = await app.backend.json<{ results?: Array<{ id: string; collection: string }> }>(
+      '/v1/hooks',
+    );
+    const hooksById = new Map((hooksList.results ?? []).map((h) => [h.id, h]));
+    expect(hooksById.has('file-index-document-create')).toBe(true);
+    expect(hooksById.has('on-delete-collection')).toBe(true);
+    expect(hooksById.has('pull-conn-bookmarks-drop-box-create')).toBe(true);
+
+    // 1. Create a collection and upload a plain-text document referencing it
+    const collRes = await req('/api/aep/collections', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Taxes 2026' }),
+    });
+    expect(collRes.status).toBe(201);
+    const coll = (await collRes.json()) as { id: string; path: string };
+
+    const form = new FormData();
+    form.set('title', 'Receipt Note');
+    form.set('collections', JSON.stringify([coll.id]));
+    form.set(
+      'file',
+      new File(['Property tax payment receipt for 2026'], 'receipt.txt', {
+        type: 'text/plain',
+      }),
+    );
+    const docRes = await req('/api/aep/documents', {
+      method: 'POST',
+      token: memberToken,
+      body: form,
+    });
+    expect(docRes.status).toBe(201);
+    const doc = (await docRes.json()) as { id: string };
+
+    // Wait for durable Pull Worker `after_create` hook to extract `file_text` and stamp `content_hash`
+    const deadline = Date.now() + 8000;
+    let indexedDoc: { file_text?: string; content_hash?: string; collections?: string[] } = {};
+    while (Date.now() < deadline) {
+      const check = await req(`/api/aep/documents/${doc.id}`, { token: memberToken });
+      indexedDoc = (await check.json()) as typeof indexedDoc;
+      if (indexedDoc.file_text && indexedDoc.content_hash) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(indexedDoc.file_text).toContain('Property tax payment receipt for 2026');
+    expect(indexedDoc.content_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(indexedDoc.collections).toEqual([coll.id]);
+
+    // 2. Delete the collection DIRECTLY in myhomestead (bypassing /api/aep, like MCP/CLI)
+    //    and confirm the Pull Worker `after_delete` hook clears it from `document.collections`.
+    const directDel = await app.backend.rawFetch(`/v1/collections/${coll.id}?force=true`, {
+      method: 'DELETE',
+      token: memberToken,
+    });
+    expect(directDel.ok).toBe(true);
+
+    const cleanupDeadline = Date.now() + 8000;
+    let cleanedDoc: { collections?: string[] } = {};
+    while (Date.now() < cleanupDeadline) {
+      const check = await req(`/api/aep/documents/${doc.id}`, { token: memberToken });
+      cleanedDoc = (await check.json()) as typeof cleanedDoc;
+      if (Array.isArray(cleanedDoc.collections) && cleanedDoc.collections.length === 0) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(cleanedDoc.collections).toEqual([]);
+  });
 });

@@ -136,6 +136,7 @@ function adapterClient(
   token: string,
   origin: string,
   owner?: string,
+  onWrite?: () => void,
 ): HomesteadClient {
   return createHomesteadClient({
     baseUrl: 'http://homestead.internal',
@@ -145,9 +146,14 @@ function adapterClient(
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input : input.url,
       );
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
       const path = (url.pathname.replace(/^\/api\/aep/, '') || '/') + url.search;
       const send = () => adapter.handleAepRequest(new Request(url, init), path);
-      return owner ? runAsOwner(owner, send) : send();
+      const res = await (owner ? runAsOwner(owner, send) : send());
+      if (res.ok && (method === 'POST' || method === 'PATCH' || method === 'PUT' || method === 'DELETE')) {
+        onWrite?.();
+      }
+      return res;
     }) as typeof fetch,
   });
 }
@@ -373,7 +379,10 @@ export function createPullScheduler(
             connection,
             cursor,
             page: pages,
-            ownedBy: (userId: string) => adapterClient(adapter, admin.token, origin, userId),
+            ownedBy: (userId: string) =>
+              adapterClient(adapter, admin.token, origin, userId, () => {
+                writesBySync.set(puller.sync.id, (writesBySync.get(puller.sync.id) ?? 0) + 1);
+              }),
             token: admin.token,
             writeOrigin: origin,
             firedAt: nowRFC3339(),

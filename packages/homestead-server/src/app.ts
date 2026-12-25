@@ -227,13 +227,6 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
   const { createSyncWorker } = await import('./sync');
   const { createPullScheduler } = await import('./sync-pull');
   const lookupWriteMeta = (p: string) => adapter.lookupRecentWrite(p);
-  const syncWorker = createSyncWorker(
-    backend,
-    adapterRegistry,
-    resourceSyncs,
-    operationStore,
-    lookupWriteMeta,
-  );
   const syncPulls = createPullScheduler(
     backend,
     adapter,
@@ -241,18 +234,16 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
     resourceDefs,
     operationStore,
   );
+  const syncWorker = createSyncWorker(
+    backend,
+    adapterRegistry,
+    resourceSyncs,
+    operationStore,
+    lookupWriteMeta,
+    (ev) => syncPulls.dispatch(ev),
+  );
   const { setPullTrigger } = await import('@rambleraptor/homestead-core/server/sync-pulls');
   setPullTrigger(syncPulls.trigger);
-
-  adapter.setChangeObserver((ev) => {
-    syncPulls.dispatch({
-      event: ev.op,
-      resource: ev.singular,
-      recordId: ev.path.split('/').pop() ?? '',
-      record: ev.record ?? null,
-      origin: ev.origin,
-    });
-  });
 
   const setupState = await ensureSuperuser(backend);
 
