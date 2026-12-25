@@ -7,7 +7,7 @@
 
 import { Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Menu, PanelLeft, PanelLeftClose } from 'lucide-react';
+import { Menu, PanelLeft, PanelLeftClose, Search } from 'lucide-react';
 import { getTopBarApps } from '@rambleraptor/homestead-core/apps/registry';
 import { AppIcon, getLazyComponent } from '@rambleraptor/homestead-core/apps/lazy';
 import { useAppVisible } from '@rambleraptor/homestead-core/apps/useAppVisibility';
@@ -18,12 +18,15 @@ interface HeaderProps {
   /** Toggles whether the sidebar is hidden on desktop (lg and up). */
   onDesktopSidebarToggle?: () => void;
   desktopSidebarHidden?: boolean;
+  /** Opens the global Cmd+K search palette. */
+  onSearchClick?: () => void;
 }
 
 export function Header({
   onMenuClick,
   onDesktopSidebarToggle,
   desktopSidebarHidden = false,
+  onSearchClick,
 }: HeaderProps) {
   const navigate = useNavigate();
 
@@ -64,8 +67,24 @@ export function Header({
           )}
         </div>
 
-        {/* Right side - Top-bar apps */}
+        {/* Right side - Search trigger + Top-bar apps */}
         <div className="flex items-center gap-2 ml-auto">
+          {onSearchClick && (
+            <button
+              type="button"
+              onClick={onSearchClick}
+              className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-gray-200 bg-bg-pearl/60 hover:bg-bg-pearl text-text-muted hover:text-brand-navy transition-colors"
+              aria-label="Search Homestead"
+              title="Search Homestead (⌘K)"
+              data-testid="topbar-search-button"
+            >
+              <Search className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden sm:inline text-sm">Search</span>
+              <kbd className="hidden md:inline rounded border border-gray-200 bg-surface-white px-1.5 py-0.5 text-[11px] font-sans text-text-muted">
+                ⌘K
+              </kbd>
+            </button>
+          )}
           {topBarApps.map((app) => {
             const web = app.web;
             if (!web) return null;

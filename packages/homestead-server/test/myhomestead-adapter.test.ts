@@ -425,12 +425,52 @@ describe('homestead-server thin layer on myhomestead/homestead', () => {
     });
     expect([401, 403]).toContain(deniedWrite.status);
 
-    // Revoking token immediately invalidates it
+    // Revoking token immediately invalidates it in myhomestead
     const revRes = await req(`/api/tokens/${encodeURIComponent(created.id)}`, {
       method: 'DELETE',
       token: memberToken,
     });
     expect([200, 204]).toContain(revRes.status);
+
+    const afterRevoke = await req('/api/aep/people', { token: created.token });
+    expect(afterRevoke.status).toBe(401);
+
+    // App-scoped token expands only to that app's collections (never wildcard `*`)
+    const appTokRes = await req('/api/tokens', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'people-app-only',
+        scopes: [{ capability: 'write', target_scope: 'app', target_app: 'people' }],
+      }),
+    });
+    expect(appTokRes.status).toBe(201);
+    const appTok = (await appTokRes.json()) as { id: string; token: string };
+
+    const peopleRead = await req('/api/aep/people', { token: appTok.token });
+    expect(peopleRead.status).toBe(200);
+
+    const cardsDenied = await req('/api/aep/gift-cards', { token: appTok.token });
+    expect([401, 403]).toContain(cardsDenied.status);
+
+    const revAppTok = await req(`/api/tokens/${encodeURIComponent(appTok.id)}`, {
+      method: 'DELETE',
+      token: memberToken,
+    });
+    expect([200, 204]).toContain(revAppTok.status);
+
+    // Unknown app slug is rejected cleanly instead of widening to wildcard
+    const unknownAppRes = await req('/api/tokens', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'bad-app',
+        scopes: [{ capability: 'read', target_scope: 'app', target_app: 'does-not-exist' }],
+      }),
+    });
+    expect(unknownAppRes.status).toBe(400);
   });
 
   it('searches records through myhomestead unified FTS5/hybrid GET /api/aep/search', async () => {

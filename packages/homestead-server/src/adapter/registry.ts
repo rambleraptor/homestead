@@ -41,9 +41,6 @@ export const MIGRATIONS_COLLECTION = 'homestead-migrations';
  */
 export const NATIVE_BACKEND_PLURALS = new Set(['users', 'groups', 'group-memberships']);
 
-/** Unused legacy builtins dropped during migration (avoids reserved `actions`). */
-export const DROPPED_SINGULARS = new Set(['action', 'run']);
-
 export interface InboundRef {
   fromSingular: string;
   fromCollectionKey: string;
@@ -154,7 +151,7 @@ export class AdapterRegistry {
     this.ordered = [];
 
     const filtered = defs.filter(
-      (d) => !DROPPED_SINGULARS.has(d.singular) && !NATIVE_BACKEND_PLURALS.has(d.plural),
+      (d) => !NATIVE_BACKEND_PLURALS.has(d.plural),
     );
 
     // Topo-sort so parents always precede children.

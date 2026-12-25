@@ -640,3 +640,12 @@ button:not(:disabled):not([aria-disabled='true']):active,
   animation-duration: var(--duration-settle);
   animation-timing-function: var(--ease-out-soft);
 }
+
+/* Native modal dialogs: prevent background page scroll chaining */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}

@@ -56,10 +56,6 @@ async function main(argv: string[]): Promise<number> {
       return keyCmd(rest);
     case 'backup':
       return backupCmd(rest);
-    case 'backup-key':
-      return backupKeyCmd(rest);
-    case 'restore':
-      return restoreCmd(rest);
     default:
       printUsage();
       console.error(`\nunknown subcommand ${JSON.stringify(sub)}`);
@@ -567,25 +563,9 @@ async function keyCmd(args: string[]): Promise<number> {
   }
 }
 
-async function backupCmd(_args: string[]): Promise<number> {
-  console.error(
-    'Backups are now handled natively by myhomestead/homestead (encrypted deduplicated snapshots). Run `homestead backup` against your myhomestead server.',
-  );
-  return 1;
-}
-
-async function backupKeyCmd(_args: string[]): Promise<number> {
-  console.error(
-    'Backup keys and emergency recovery keys are managed natively by myhomestead/homestead.',
-  );
-  return 1;
-}
-
-async function restoreCmd(_args: string[]): Promise<number> {
-  console.error(
-    'Restores are now handled natively by myhomestead/homestead. Run `homestead backup restore` via the myhomestead CLI.',
-  );
-  return 1;
+async function backupCmd(args: string[]): Promise<number> {
+  const { delegateToMyHomestead } = await import('./myhomestead.ts');
+  return delegateToMyHomestead('backup', args);
 }
 
 async function initAppCmd(args: string[]): Promise<number> {
@@ -673,10 +653,7 @@ function printUsage(): void {
       '  homestead admin reset-password  Rotate the superuser password (prints the new one).',
       '  homestead key generate      Create a master key for encryption-at-rest (writes ~/.homestead/master.key).',
       '  homestead key show          Print the resolved master key (for backing up to a password manager).',
-      '  homestead backup            Archive the data dir (consistent db snapshot; never includes the key).',
-      '  homestead restore           Rebuild a data dir from an archive, or --verify one.',
-      '  homestead backup-key generate  Create the backup keypair that encrypts archives.',
-      '  homestead backup-key show      Print the backup recipient (--identity for the secret half).',
+      '  homestead backup [...]      Run native myhomestead/homestead backups (`now`, `list`, `verify`).',
       '',
       'Flags for `init`:',
       '  --dir=PATH                  Project directory (default: prompt, or cwd with --yes).',
@@ -728,25 +705,8 @@ function printUsage(): void {
       '  --file=PATH                 Key file location (default ~/.homestead/master.key).',
       '  --force                     Overwrite an existing key (destroys access to data under the old key).',
       '',
-      'Flags for `backup`:',
-      '  --data-dir=PATH             Data dir to archive (default <project>/data).',
-      '  --out=PATH                  Output archive path (default homestead-backup-<timestamp>.tar.gz).',
-      '  --recipient=KEY             Backup key to encrypt to (default: the configured one).',
-      '  --recipient-file=PATH       Read the backup key from a file instead.',
-      '',
-      'Flags for `restore`:',
-      '  --from=PATH                 Archive to restore (required).',
-      '  --data-dir=PATH             Data dir to restore into (default <project>/data).',
-      '  --verify                    Check the archive end to end; restore nothing.',
-      '  --force                     Replace a non-empty data dir (renamed aside, not deleted).',
-      '  --allow-key-mismatch        Restore even if the archive names a different master key.',
-      '  --identity=KEY|PATH         Backup identity that opens an encrypted archive.',
-      '',
-      'Flags for `backup-key`:',
-      '  --out=PATH                  Also write the secret identity here (generate; 0600).',
-      '  --recipient-file=PATH       Where the public recipient lives (default ~/.homestead/).',
-      '  --identity                  Print the secret identity instead of the recipient (show).',
-      '  --force                     Replace an existing backup key.',
+      'Subcommands for `backup` (delegated to myhomestead/homestead):',
+      '  homestead backup [now | list | verify [--recovery-key <key>]]',
     ].join('\n'),
   );
 }

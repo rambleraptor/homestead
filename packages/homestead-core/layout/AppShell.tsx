@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
+import { GlobalSearch } from './GlobalSearch';
 import { ViewAsBanner } from './ViewAsBanner';
 import { PullToRefresh } from './PullToRefresh';
 import { AuthGuard } from '../auth/AuthGuard';
@@ -43,6 +44,8 @@ export function AppShell({ children }: AppShellProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   // Desktop preference — read synchronously so the sidebar doesn't flash in.
   const [desktopHidden, setDesktopHidden] = useState(readDesktopHidden);
+  // Global Cmd+K search palette state.
+  const [searchOpen, setSearchOpen] = useState(false);
 
   // Swap the home-screen (PWA) icon to the active app's, when it has one.
   useHomeScreenIcon();
@@ -104,6 +107,7 @@ export function AppShell({ children }: AppShellProps) {
               onMenuClick={toggleSidebar}
               onDesktopSidebarToggle={toggleDesktopSidebar}
               desktopSidebarHidden={desktopHidden}
+              onSearchClick={() => setSearchOpen(true)}
             />
           )}
 
@@ -136,6 +140,9 @@ export function AppShell({ children }: AppShellProps) {
           {/* Its own row under the page, so it never covers a docked composer. */}
           <OfflineBanner />
         </div>
+
+        {/* Global Cmd+K household search palette. */}
+        {!chromeless && <GlobalSearch open={searchOpen} onOpenChange={setSearchOpen} />}
 
         {/* `?install`, from All apps → Add to Home Screen. */}
         <InstallGuide />
