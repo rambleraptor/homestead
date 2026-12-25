@@ -15,10 +15,15 @@ export const babyApp: AppConfig = {
   resources: babyResources,
   chat: {
     instructions: [
-      'The Baby app tracks three logs: `feeding-session` (what baby drank — `fed_at` is the feed ' +
+      'The Baby app tracks four logs: `feeding-session` (what baby drank — `fed_at` is the feed ' +
         'START time, with optional `duration_minutes`), `pumping-session` (expressed milk pumped, ' +
-        'timestamp in `pumped_at`), and `tummy-time-session` (`started_at` and `duration_seconds`). ' +
-        'Active shared household stopwatches are stored separately in `baby-timer` and deleted once logged.',
+        'timestamp in `pumped_at`), `tummy-time-session` (`started_at` and `duration_seconds`), ' +
+        'and `vitamin-d-dose` (daily vitamin D drops — `date` as local ISO `YYYY-MM-DD`, with ' +
+        'optional `administered_at` UTC instant and `notes`). Active shared household stopwatches ' +
+        'are stored separately in `baby-timer` and deleted once logged.',
+      'Vitamin D drops can only be administered ONCE per local calendar day (`date`). Always ' +
+        'check existing `vitamin-d-dose` records for that `date` before creating one — never ' +
+        'create a second dose on the same day.',
       'Always convert the user’s local date and time from their timezone (given in `Now:`) to a ' +
         'UTC RFC 3339 instant before writing `fed_at`, `pumped_at`, or `started_at` — never ' +
         'append `Z` directly to a local wall-clock time (for example, in America/Los_Angeles ' +
@@ -51,6 +56,10 @@ export const babyApp: AppConfig = {
     'tummy-time-session': {
       component: () =>
         import('./components/cards/BabyRecordCards').then((m) => m.TummyTimeSessionCard),
+    },
+    'vitamin-d-dose': {
+      component: () =>
+        import('./components/cards/BabyRecordCards').then((m) => m.VitaminDDoseCard),
     },
     'baby-timer': {
       component: () => import('./components/cards/BabyRecordCards').then((m) => m.BabyTimerCard),

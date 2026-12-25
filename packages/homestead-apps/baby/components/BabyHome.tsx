@@ -19,6 +19,7 @@ import {
   useFeedingSessions,
   usePumpingSessions,
   useTummyTimeSessions,
+  useVitaminDDoses,
 } from '../hooks/useBabySessions';
 import type { BabyLogEntry, BabyLogKind } from '../types';
 import {
@@ -31,6 +32,7 @@ import {
   formatLogSummary,
   formatShortDate,
   formatTummyTimeSummary,
+  formatVitaminDSummary,
   formatVolume,
   GOAL_SESSIONS_MAX,
   GOAL_SESSIONS_MIN,
@@ -48,11 +50,13 @@ import {
 import { EditSessionModal } from './EditSessionModal';
 import { QuickLogBar } from './QuickLogBar';
 import { TummyTimeSection } from './TummyTimeSection';
+import { VitaminDSection } from './VitaminDSection';
 
 export function BabyHome() {
   const feedingQuery = useFeedingSessions();
   const pumpingQuery = usePumpingSessions();
   const tummyQuery = useTummyTimeSessions();
+  const vitaminDQuery = useVitaminDDoses();
   const toast = useToast();
 
   const [mode, setMode] = useState<BabyLogKind>('feeding');
@@ -120,6 +124,9 @@ export function BabyHome() {
     if (tummyDays.length > 0) {
       sections.push(formatTummyTimeSummary(tummyDays));
     }
+    if ((vitaminDQuery.data ?? []).length > 0) {
+      sections.push(formatVitaminDSummary(vitaminDQuery.data ?? []));
+    }
     const text = sections.join('\n\n') || 'Baby Log — no entries recorded.';
     try {
       await navigator.clipboard.writeText(text);
@@ -154,7 +161,11 @@ export function BabyHome() {
   const pumpElapsed = lastPump ? formatElapsedSince(lastPump.at, now) : null;
   const activeElapsed = mode === 'feeding' ? feedElapsed : pumpElapsed;
   const todayFeedBreakout = mode === 'feeding' ? formatDayBreakout(todayFeed) : null;
-  const hasAnyEntries = feedDays.length > 0 || pumpDays.length > 0 || tummyDays.length > 0;
+  const hasAnyEntries =
+    feedDays.length > 0 ||
+    pumpDays.length > 0 ||
+    tummyDays.length > 0 ||
+    (vitaminDQuery.data ?? []).length > 0;
 
   return (
     <div className="space-y-5" data-testid="baby-page">
@@ -394,8 +405,11 @@ export function BabyHome() {
         </div>
       </section>
 
-      {/* Secondary tummy time bar — collapsed by default so Feed/Pump stay primary */}
-      <TummyTimeSection now={now} />
+      {/* Secondary daily trackers — collapsed by default so Feed/Pump stay primary */}
+      <div className="space-y-2.5">
+        <TummyTimeSection now={now} />
+        <VitaminDSection now={now} />
+      </div>
 
       {/* Actionable reminder when any entry was logged with 00 awaiting volume */}
       {activePending.length > 0 && (

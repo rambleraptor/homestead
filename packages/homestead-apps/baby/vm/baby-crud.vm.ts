@@ -5,18 +5,21 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { bootHomestead, type Harness } from '@rambleraptor/homestead-test-harness/vm/boot';
 import { BabyPage } from '../e2e/BabyPage';
-import { localDateKey } from '../utils/schedule';
+import { localDateKey, previousDateKey, vitaminDRecordId } from '../utils/schedule';
 import {
   createBabyTimer,
   createFeedingSession,
   createPumpingSession,
+  createVitaminDDose,
   getFeedingSession,
   getPumpingSession,
   getTummyTimeSession,
+  getVitaminDDose,
   listBabyTimers,
   listFeedingSessions,
   listPumpingSessions,
   listTummyTimeSessions,
+  listVitaminDDoses,
 } from '../e2e/helpers';
 
 describe('Baby Log CRUD', () => {
@@ -467,5 +470,91 @@ describe('Baby Log CRUD', () => {
     await babyPage.goto();
     await babyPage.expectTodayTotal('feeding', '60 mL');
     await babyPage.expectTodayTotal('pumping', '85 mL');
+  });
+
+  test('tracks once-daily vitamin D drops while staying collapsed by default', async () => {
+    const todayKey = localDateKey(new Date());
+    const yesterdayKey = previousDateKey(todayKey);
+
+    await babyPage.goto();
+
+    // Collapsed by default alongside tummy time so Feed/Pump remain primary.
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-section')).toBeVisible();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-form')).not.toBeVisible();
+    await h.driver
+      .expect(h.driver.getByTestId('vitamin-d-today-summary'))
+      .toContainText('Not given today');
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-mark-today')).toBeVisible();
+
+    // 1-tap Mark given -> creates today's dose and disables re-marking today.
+    await h.driver.getByTestId('vitamin-d-mark-today').click();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-today-done')).toBeVisible();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-mark-today')).not.toBeVisible();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-today-summary')).toContainText('Given');
+
+    let doses = await listVitaminDDoses(userToken);
+    expect(doses).toHaveLength(1);
+    expect(doses[0].id).toBe(vitaminDRecordId(todayKey));
+    expect(doses[0].date).toBe(todayKey);
+    expect(doses[0].administered_at).toBeTruthy();
+
+    // Expand: defaults to yesterday so backfilling is 1 tap; selecting today is blocked once-daily.
+    await h.driver.getByTestId('vitamin-d-toggle').click();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-form')).toBeVisible();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-date-input')).toHaveValue(yesterdayKey);
+
+    await h.driver.getByTestId('vitamin-d-date-input').fill(todayKey);
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-already-logged')).toBeVisible();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-submit')).toBeDisabled();
+
+    // Backfill yesterday -> succeeds; trying yesterday again is blocked.
+    await h.driver.getByTestId('vitamin-d-date-input').fill(yesterdayKey);
+    await h.driver.getByTestId('vitamin-d-submit').click();
+    await h.driver.expect(h.driver.getByTestId(`vitamin-d-cell-${yesterdayKey}`)).toBeVisible();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-submit')).toBeDisabled();
+
+    doses = await listVitaminDDoses(userToken);
+    expect(doses).toHaveLength(2);
+
+    // Edit today's dose via its chip: update time and notes.
+    await h.driver.getByTestId(`vitamin-d-cell-${todayKey}`).click();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-edit-form')).toBeVisible();
+    await h.driver.getByTestId('vitamin-d-edit-time').fill('09:15');
+    await h.driver.getByTestId('vitamin-d-edit-notes').fill('Mixed in morning bottle');
+    await h.driver.getByTestId('vitamin-d-edit-save').click();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-edit-form')).not.toBeVisible();
+
+    const updated = await getVitaminDDose(userToken, vitaminDRecordId(todayKey));
+    expect(updated.notes).toBe('Mixed in morning bottle');
+    await h.driver
+      .expect(h.driver.getByTestId('vitamin-d-today-summary'))
+      .toContainText('Given · 9:15A');
+
+    // Remove today's dose -> re-enables Mark given, and re-marking revives the same day record cleanly.
+    await h.driver.getByTestId(`vitamin-d-cell-${todayKey}`).click();
+    await h.driver.getByTestId('vitamin-d-edit-delete').click();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-edit-form')).not.toBeVisible();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-mark-today')).toBeVisible();
+    expect(await listVitaminDDoses(userToken)).toHaveLength(1);
+
+    await h.driver.getByTestId('vitamin-d-mark-today').click();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-today-done')).toBeVisible();
+    expect(await listVitaminDDoses(userToken)).toHaveLength(2);
+  });
+
+  test('shares daily vitamin D status across household members to prevent double dosing', async () => {
+    const todayKey = localDateKey(new Date());
+    await createVitaminDDose(
+      h.householdMember.token,
+      {
+        date: todayKey,
+        administered_at: new Date().toISOString(),
+      },
+      vitaminDRecordId(todayKey),
+    );
+
+    await babyPage.goto();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-today-done')).toBeVisible();
+    await h.driver.expect(h.driver.getByTestId('vitamin-d-mark-today')).not.toBeVisible();
   });
 });

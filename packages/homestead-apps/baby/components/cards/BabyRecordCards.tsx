@@ -4,19 +4,26 @@
  */
 
 import { Link } from 'react-router-dom';
-import { Droplets, Milk, Timer } from 'lucide-react';
+import { Droplets, Milk, Sun, Timer } from 'lucide-react';
 import type { RecordCardProps } from '@rambleraptor/homestead-core/apps/types';
 import { useCardRecord } from '@rambleraptor/homestead-core/records/useCardRecord';
 import { RecordTitleLine } from '@rambleraptor/homestead-core/records/components/RecordCard';
 import { QueryError } from '@rambleraptor/homestead-core/shared/components/QueryError';
 import { Button } from '@rambleraptor/homestead-core/shared/components/ui/button';
 import { cn } from '@rambleraptor/homestead-core/shared/lib/utils';
-import { BABY_TIMERS, FEEDING_SESSIONS, PUMPING_SESSIONS, TUMMY_TIME_SESSIONS } from '../../resources';
+import {
+  BABY_TIMERS,
+  FEEDING_SESSIONS,
+  PUMPING_SESSIONS,
+  TUMMY_TIME_SESSIONS,
+  VITAMIN_D_DOSES,
+} from '../../resources';
 import type {
   BabyTimer,
   FeedingSession,
   PumpingSession,
   TummyTimeSession,
+  VitaminDDose,
   VolumeStatus,
   VolumeUnit,
 } from '../../types';
@@ -333,6 +340,62 @@ export function BabyTimerCard({ id, snapshot, size, parent }: RecordCardProps) {
         </span>
       </div>
       {deleted && <p className="mt-0.5 text-xs text-muted-foreground">Cleared</p>}
+      {size === 'card' && !deleted && (
+        <div className="mt-2">
+          <Button size="sm" variant="ghost" asChild>
+            <Link to="/baby">Open Baby Log</Link>
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function VitaminDDoseCard({ id, snapshot, size, parent }: RecordCardProps) {
+  const { record, deleted, error } = useCardRecord<VitaminDDose>({
+    appId: 'baby',
+    singular: 'vitamin-d-dose',
+    plural: VITAMIN_D_DOSES,
+    id,
+    snapshot,
+    parent,
+  });
+
+  if (!record) {
+    if (error) {
+      return (
+        <QueryError
+          compact
+          error={error}
+          title="Couldn’t load vitamin D dose"
+          data-testid="vitamin-d-card-error"
+        />
+      );
+    }
+    return <RecordTitleLine snapshot={snapshot} struck={deleted} />;
+  }
+
+  const dateLabel = formatShortDate(record.date);
+  const timeLabel = record.administered_at ? formatReadableTime(record.administered_at) : null;
+
+  return (
+    <div className="min-w-0" data-testid="vitamin-d-dose-card">
+      <div className="flex items-center gap-2">
+        <Sun className="size-4 shrink-0 text-amber-500" aria-hidden="true" />
+        <span
+          className={cn(
+            'min-w-0 flex-1 truncate',
+            size === 'card' && 'font-medium text-base',
+            deleted && 'line-through text-muted-foreground',
+          )}
+        >
+          Vitamin D drops given{timeLabel ? ` · ${timeLabel}` : ''} ({dateLabel})
+        </span>
+      </div>
+      {record.notes && !deleted && (
+        <p className="mt-0.5 text-xs text-muted-foreground truncate">{record.notes}</p>
+      )}
+      {deleted && <p className="mt-0.5 text-xs text-muted-foreground">Removed</p>}
       {size === 'card' && !deleted && (
         <div className="mt-2">
           <Button size="sm" variant="ghost" asChild>

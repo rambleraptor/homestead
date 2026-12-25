@@ -8,10 +8,12 @@ import type {
   BabyLogKind,
   FeedingSession,
   TummyTimeSession,
+  VitaminDDose,
   VolumeStatus,
   VolumeUnit,
 } from '../types';
 import {
+  dedupeVitaminDDoses,
   feedingToEntry,
   formatCompactTime,
   formatDayBreakout,
@@ -23,13 +25,18 @@ import {
   formatMl,
   formatShortDate,
   formatTummyTimeSummary,
+  formatVitaminDSummary,
+  fromDateAndLocalTime,
   fromLocalDateTimeInput,
   groupEntriesByDay,
   groupTummyTimeByDay,
   latestEntry,
   localDateKey,
   ozToMl,
+  previousDateKey,
   toLocalDateTimeInput,
+  toLocalTimeInput,
+  vitaminDRecordId,
   volumeBand,
 } from '../utils/schedule';
 
@@ -336,5 +343,44 @@ describe('baby schedule helpers', () => {
     expect(summary).toContain(
       '12/18: 150 mL [Bottle 120 mL · Breast 30 mL · 15m on breast] (2 feeds) — 2P 60mL, 5P 90mL (60 bottle + 30 breast, 15m breast)',
     );
+  });
+
+  it('deduplicates daily vitamin D doses, builds per-day ids, and formats summaries', () => {
+    expect(vitaminDRecordId('2026-12-24')).toBe('d-2026-12-24');
+    expect(previousDateKey('2026-12-24')).toBe('2026-12-23');
+    expect(previousDateKey('2026-01-01')).toBe('2025-12-31');
+
+    const morningIso = fromDateAndLocalTime('2026-12-24', '09:15');
+    expect(morningIso).not.toBeNull();
+    expect(toLocalTimeInput(morningIso)).toBe('09:15');
+    expect(toLocalTimeInput(null)).toBe('');
+
+    const makeDose = (
+      id: string,
+      date: string,
+      administered_at?: string | null,
+      notes?: string,
+    ): VitaminDDose => ({
+      id,
+      path: `vitamin-d-doses/${id}`,
+      create_time: '2026-12-24T17:15:00Z',
+      update_time: '2026-12-24T17:15:00Z',
+      date,
+      administered_at,
+      notes,
+    });
+
+    const unique = dedupeVitaminDDoses([
+      makeDose('old-dup', '2026-12-24', null),
+      makeDose('d-2026-12-23', '2026-12-23', null),
+      makeDose('d-2026-12-24', '2026-12-24', morningIso, 'In bottle'),
+    ]);
+    expect(unique.map((d) => d.date)).toEqual(['2026-12-24', '2026-12-23']);
+    expect(unique[0].id).toBe('d-2026-12-24');
+
+    const summary = formatVitaminDSummary(unique);
+    expect(summary).toContain('Vitamin D');
+    expect(summary).toContain('12/24: Given (9:15A) — In bottle');
+    expect(summary).toContain('12/23: Given');
   });
 });

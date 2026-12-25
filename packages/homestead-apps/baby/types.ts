@@ -164,6 +164,32 @@ export interface TummyTimeDay {
   totalSeconds: number;
 }
 
+export interface VitaminDDose {
+  id: string;
+  path: string;
+  create_time: string;
+  update_time: string;
+  /** Local calendar date (YYYY-MM-DD). At most one dose per day. */
+  date: string;
+  /** Optional UTC RFC 3339 instant when the drops were given. */
+  administered_at?: string | null;
+  notes?: string;
+  created_by?: string;
+}
+
+export interface VitaminDDoseFormData {
+  /** Deterministic per-day id (`d-YYYY-MM-DD`) so concurrent taps never double-log. */
+  recordId?: string;
+  date: string;
+  administered_at?: string;
+  notes?: string;
+}
+
+export interface VitaminDDoseUpdateData {
+  administered_at?: string | null;
+  notes?: string | null;
+}
+
 export type VolumeBand = 'low' | 'borderline' | 'building' | 'ideal';
 
 export interface BabyDay<T extends BabyLogEntry = BabyLogEntry> {

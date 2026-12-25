@@ -115,3 +115,30 @@ export async function createBabyTimer(
 export async function listBabyTimers(token: string): Promise<BabyTimerRecord[]> {
   return e2eClient(token).collection<BabyTimerRecord>('baby-timers').listAll();
 }
+
+export interface VitaminDDoseRecord {
+  id: string;
+  date: string;
+  administered_at?: string | null;
+  notes?: string;
+}
+
+export type VitaminDDoseSeed = Omit<VitaminDDoseRecord, 'id'>;
+
+export async function createVitaminDDose(
+  token: string,
+  data: VitaminDDoseSeed,
+  id?: string,
+): Promise<VitaminDDoseRecord> {
+  return e2eClient(token)
+    .collection<VitaminDDoseRecord>('vitamin-d-doses')
+    .create(data, id ? { id } : undefined);
+}
+
+export async function listVitaminDDoses(token: string): Promise<VitaminDDoseRecord[]> {
+  return e2eClient(token).collection<VitaminDDoseRecord>('vitamin-d-doses').listAll();
+}
+
+export async function getVitaminDDose(token: string, id: string): Promise<VitaminDDoseRecord> {
+  return e2eClient(token).collection<VitaminDDoseRecord>('vitamin-d-doses').get(id);
+}

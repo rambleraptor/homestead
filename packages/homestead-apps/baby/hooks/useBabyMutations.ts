@@ -22,6 +22,9 @@ import type {
   TummyTimeSession,
   TummyTimeSessionFormData,
   TummyTimeSessionUpdateData,
+  VitaminDDose,
+  VitaminDDoseFormData,
+  VitaminDDoseUpdateData,
 } from '../types';
 
 export function useCreatePumpingSession() {
@@ -76,4 +79,16 @@ export function useUpdateBabyTimer() {
 
 export function useDeleteBabyTimer() {
   return useResourceDelete('baby', 'baby-timer');
+}
+
+export function useCreateVitaminDDose() {
+  return useResourceCreate<VitaminDDose, VitaminDDoseFormData>('baby', 'vitamin-d-dose');
+}
+
+export function useUpdateVitaminDDose() {
+  return useResourceUpdate<VitaminDDose, VitaminDDoseUpdateData>('baby', 'vitamin-d-dose');
+}
+
+export function useDeleteVitaminDDose() {
+  return useResourceDelete('baby', 'vitamin-d-dose');
 }

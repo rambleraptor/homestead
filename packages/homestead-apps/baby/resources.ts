@@ -7,6 +7,7 @@ import type { ResourceDefinition } from '@rambleraptor/homestead-core/resources/
 export const PUMPING_SESSIONS = 'pumping-sessions' as const;
 export const FEEDING_SESSIONS = 'feeding-sessions' as const;
 export const TUMMY_TIME_SESSIONS = 'tummy-time-sessions' as const;
+export const VITAMIN_D_DOSES = 'vitamin-d-doses' as const;
 export const BABY_TIMERS = 'baby-timers' as const;
 
 export const babyResources: ResourceDefinition[] = [
@@ -167,6 +168,40 @@ export const babyResources: ResourceDefinition[] = [
       notes: {
         type: 'string',
         description: 'Optional brief note about the tummy time session.',
+      },
+      created_by: { type: 'string', reference: { resource: 'user' } },
+    },
+  },
+  {
+    singular: 'vitamin-d-dose',
+    plural: VITAMIN_D_DOSES,
+    description:
+      'Daily vitamin D drops administration record for the household. At most one ' +
+      'dose may be administered per local calendar day (`date`). Shared across the ' +
+      'household so caregivers can see whether today’s drops have already been given.',
+    user_settable_create: true,
+    fields: {
+      date: {
+        type: 'string',
+        format: 'date',
+        pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+        required: true,
+        immutable: true,
+        description:
+          'Local calendar date the vitamin D drops were administered, as ISO YYYY-MM-DD ' +
+          '(at most one record per day).',
+      },
+      administered_at: {
+        type: 'string',
+        format: 'date-time',
+        description:
+          'Optional UTC RFC 3339 instant when the vitamin D drops were administered ' +
+          '(e.g. "2026-12-24T17:15:00Z" for 9:15 AM PST / UTC-8). Always convert from ' +
+          'the user’s local timezone to UTC — never append "Z" to a local wall-clock time.',
+      },
+      notes: {
+        type: 'string',
+        description: 'Optional brief note about the dose (e.g. mixed into morning bottle).',
       },
       created_by: { type: 'string', reference: { resource: 'user' } },
     },

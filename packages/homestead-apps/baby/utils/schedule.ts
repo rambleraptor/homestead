@@ -17,6 +17,7 @@ import type {
   PumpingSession,
   TummyTimeDay,
   TummyTimeSession,
+  VitaminDDose,
   VolumeBand,
   VolumeStatus,
   VolumeUnit,
@@ -552,6 +553,80 @@ export function formatTummyTimeSummary(days: readonly TummyTimeDay[]): string {
         day.sessions.length
       } ${day.sessions.length === 1 ? 'session' : 'sessions'}) — ${items}`,
     );
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Deterministic AEP-valid record id for a daily vitamin D dose (`d-YYYY-MM-DD`).
+ * Starts with a letter to satisfy AEP-122 id syntax and prevents concurrent
+ * devices from creating two records for the same calendar day.
+ */
+export function vitaminDRecordId(dateKey: string): string {
+  return `d-${dateKey}`;
+}
+
+/** Return the local calendar date key one day before `dateKey` (`YYYY-MM-DD`). */
+export function previousDateKey(dateKey: string): string {
+  const parts = dateKey.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return dateKey;
+  const d = new Date(parts[0], parts[1] - 1, parts[2] - 1);
+  return localDateKey(d);
+}
+
+/** Format an ISO timestamp as local `HH:mm` for `<input type="time">`. */
+export function toLocalTimeInput(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** Combine a local `YYYY-MM-DD` date key and `HH:mm` time into a UTC ISO string. */
+export function fromDateAndLocalTime(dateKey: string, timeValue: string): string | null {
+  if (!dateKey || !timeValue) return null;
+  const dateParts = dateKey.split('-').map(Number);
+  const timeParts = timeValue.split(':').map(Number);
+  if (
+    dateParts.length !== 3 ||
+    timeParts.length < 2 ||
+    dateParts.some((n) => !Number.isFinite(n)) ||
+    timeParts.some((n) => !Number.isFinite(n))
+  ) {
+    return null;
+  }
+  const d = new Date(dateParts[0], dateParts[1] - 1, dateParts[2], timeParts[0], timeParts[1], 0, 0);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
+}
+
+/**
+ * Deduplicate vitamin D doses by calendar `date` (keeping at most one per day,
+ * preferring a record with a recorded `administered_at` timestamp) and sort
+ * newest date first.
+ */
+export function dedupeVitaminDDoses(doses: readonly VitaminDDose[]): VitaminDDose[] {
+  const byDate = new Map<string, VitaminDDose>();
+  for (const dose of doses) {
+    if (!dose.date) continue;
+    const existing = byDate.get(dose.date);
+    if (!existing || (!existing.administered_at && dose.administered_at)) {
+      byDate.set(dose.date, dose);
+    }
+  }
+  return Array.from(byDate.values()).sort((a, b) => b.date.localeCompare(a.date));
+}
+
+/** Plain-text vitamin D summary for sharing with a pediatrician. */
+export function formatVitaminDSummary(doses: readonly VitaminDDose[]): string {
+  const unique = dedupeVitaminDDoses(doses);
+  if (unique.length === 0) return 'Vitamin D — no doses recorded.';
+
+  const lines: string[] = ['Vitamin D', ''];
+  for (const dose of unique) {
+    const timePart = dose.administered_at ? ` (${formatCompactTime(dose.administered_at)})` : '';
+    const notesPart = dose.notes ? ` — ${dose.notes}` : '';
+    lines.push(`${formatShortDate(dose.date)}: Given${timePart}${notesPart}`);
   }
   return lines.join('\n');
 }

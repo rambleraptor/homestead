@@ -4,8 +4,15 @@ import {
   FEEDING_SESSIONS,
   PUMPING_SESSIONS,
   TUMMY_TIME_SESSIONS,
+  VITAMIN_D_DOSES,
 } from '../resources';
-import type { BabyTimer, FeedingSession, PumpingSession, TummyTimeSession } from '../types';
+import type {
+  BabyTimer,
+  FeedingSession,
+  PumpingSession,
+  TummyTimeSession,
+  VitaminDDose,
+} from '../types';
 
 /** Active household stopwatches (feeding and tummy time), newest first. */
 export function useBabyTimers() {
@@ -52,4 +59,17 @@ export function useTummyTimeSessions() {
 /** One tummy time session by id. */
 export function useTummyTimeSession(id: string | null) {
   return useResourceItem<TummyTimeSession>('baby', 'tummy-time-session', TUMMY_TIME_SESSIONS, id);
+}
+
+/** All household daily vitamin D doses, newest date first. */
+export function useVitaminDDoses() {
+  return useResourceList<VitaminDDose>('baby', 'vitamin-d-dose', VITAMIN_D_DOSES, {
+    orderBy: '-date',
+    sort: (a, b) => b.date.localeCompare(a.date),
+  });
+}
+
+/** One vitamin D dose by id. */
+export function useVitaminDDose(id: string | null) {
+  return useResourceItem<VitaminDDose>('baby', 'vitamin-d-dose', VITAMIN_D_DOSES, id);
 }
