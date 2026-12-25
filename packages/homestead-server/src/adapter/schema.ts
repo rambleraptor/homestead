@@ -88,10 +88,15 @@ export function translateFieldDef(name: string, field: FieldDef): MyHomesteadFie
   }
 
   switch (field.type) {
-    case 'string':
-      // Note: keep string enums as `string` (description-annotated) because
-      // `rambleraptor` apps occasionally pass empty strings `""` for optional enums.
+    case 'string': {
+      const enumValues = Array.isArray(field.enum)
+        ? field.enum.filter((v): v is string => typeof v === 'string' && v !== '')
+        : [];
+      if (enumValues.length > 0) {
+        return { ...base, kind: 'enum', values: enumValues };
+      }
       return { ...base, kind: 'string' };
+    }
     case 'number':
     case 'integer':
       return { ...base, kind: 'number' };
@@ -469,6 +474,7 @@ function specsEquivalent(a: MyHomesteadCollectionSpec, b: MyHomesteadCollectionS
       kind: f.kind,
       required: Boolean(f.required),
       searchable: f.searchable ?? null,
+      values: f.values ?? null,
       of: f.of ?? null,
     }));
   return (

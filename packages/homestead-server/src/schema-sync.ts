@@ -131,10 +131,12 @@ export async function syncSchema(
       log.child('operations').error('stale-operation sweep failed', { err: error });
     }
 
-    // 6. Warm the synchronous household directory & secrets caches.
+    // 6. Warm the synchronous household directory & secrets caches, and
+    //    reconcile `access-grants` into native `myhomestead` `/v1/grants`.
     await permissions.loadGroupRoles();
     await permissions.refreshHouseholdCache();
     await permissions.refreshSecretsCache();
+    await permissions.reconcileNativeGrants();
 
     // 7. Warn if any encrypted/secret fields are declared without a master key.
     if (!encryptionEnabled()) {

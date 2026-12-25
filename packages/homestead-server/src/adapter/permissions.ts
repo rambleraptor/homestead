@@ -128,11 +128,12 @@ export function mapBackendUser(raw: Record<string, unknown>): UserSummary {
 
 export class AdapterPermissions {
   private householdCache: HouseholdMember[] = [];
+  /** Cached display names for all users (including non-household/guests), keyed by bare user id. */
+  private userNames = new Map<string, string>();
   /** Cached raw secret column values keyed by `${path}::${field}`. */
   private secretCache = new Map<string, string>();
-  /** Map from `access-grant` id → mirrored `myhomestead` grant id (`gr_...`). */
-  private mirroredGrants = new Map<string, string>();
   private groupRolesCache: Record<string, string> = { ...DEFAULT_GROUP_ROLES };
+  private reconcileInFlight: Promise<void> | null = null;
 
   constructor(
     private readonly backend: MyHomesteadBackend,
@@ -186,16 +187,30 @@ export class AdapterPermissions {
     return this.groupRolesCache[groupId];
   }
 
+  /** List non-`household` group ids containing `userPath`, querying memberships in parallel. */
+  private async listUserGroupIds(userPath: string): Promise<string[]> {
+    const groupsRes = await this.backend
+      .json<{ results?: BackendGroup[] }>('/v1/groups')
+      .catch(() => ({ results: [] as BackendGroup[] }));
+    const candidates = (groupsRes.results ?? []).filter((g) => g.id !== HOUSEHOLD_GROUP_ID);
+    const results = await Promise.all(
+      candidates.map(async (g) => {
+        const members = await this.listBackendGroupMembers(g.id);
+        return members.some((m) => m.member === userPath) ? g.id : null;
+      }),
+    );
+    return results.filter((id): id is string => id !== null);
+  }
+
   /**
    * Keep `groups/household` membership aligned with users who are superusers or
    * belong to any group conferring the `admin` or `member` role.
    */
   async syncHouseholdMembershipForUser(userId: string): Promise<void> {
     const userPath = `users/${bareId(userId)}`;
-    const [userRes, rolesMap, groupsRes] = await Promise.all([
+    const [userRes, rolesMap] = await Promise.all([
       this.backend.rawFetch(`/v1/${userPath}`),
       this.loadGroupRoles(),
-      this.backend.json<{ results?: BackendGroup[] }>('/v1/groups'),
     ]);
     if (!userRes.ok) return;
     const user = (await userRes.json()) as Record<string, unknown>;
@@ -203,17 +218,14 @@ export class AdapterPermissions {
     let shouldBeAdmin = user.type === 'superuser';
 
     if (!shouldBeHousehold) {
-      for (const g of groupsRes.results ?? []) {
-        if (g.id === HOUSEHOLD_GROUP_ID) continue;
-        const members = await this.listBackendGroupMembers(g.id);
-        if (members.some((m) => m.member === userPath)) {
-          const role = rolesMap[g.id];
-          if (role === 'admin' || g.id === ADMINS_GROUP_ID) {
-            shouldBeAdmin = true;
-            shouldBeHousehold = true;
-          } else if (role === 'member' || g.id === MEMBERS_GROUP_ID) {
-            shouldBeHousehold = true;
-          }
+      const groupIds = await this.listUserGroupIds(userPath);
+      for (const gid of groupIds) {
+        const role = rolesMap[gid];
+        if (role === 'admin' || gid === ADMINS_GROUP_ID) {
+          shouldBeAdmin = true;
+          shouldBeHousehold = true;
+        } else if (role === 'member' || gid === MEMBERS_GROUP_ID) {
+          shouldBeHousehold = true;
         }
       }
     }
@@ -264,6 +276,12 @@ export class AdapterPermissions {
     return this.householdCache;
   }
 
+  /** Synchronous display-name lookup for SSE `actor_name` enrichment (accepts `users/<id>` or `<id>`). */
+  displayNameForUser(userRef: string): string | undefined {
+    if (!userRef || userRef.startsWith('superusers/')) return undefined;
+    return this.userNames.get(bareId(userRef));
+  }
+
   async refreshHouseholdCache(): Promise<HouseholdMember[]> {
     try {
       const [usersRes, hhMembers] = await Promise.all([
@@ -274,8 +292,10 @@ export class AdapterPermissions {
       ]);
       const hhSet = new Set(hhMembers.map((m) => bareId(m.member)));
       const members: HouseholdMember[] = [];
+      const names = new Map<string, string>();
       for (const raw of usersRes.results ?? []) {
         const u = mapBackendUser(raw);
+        if (u.display_name) names.set(u.id, u.display_name);
         if (u.type === 'superuser' || hhSet.has(u.id)) {
           members.push({
             id: u.id,
@@ -285,6 +305,7 @@ export class AdapterPermissions {
         }
       }
       members.sort((a, b) => a.name.localeCompare(b.name));
+      this.userNames = names;
       this.householdCache = members;
     } catch {
       // Backend might still be initializing.
@@ -344,31 +365,107 @@ export class AdapterPermissions {
   }
 
   // -------------------------------------------------------------------------
-  // Mirror `access-grant` records → native `myhomestead` `/v1/grants`
+  // Declarative reconciliation: `access-grants` ↔ native `myhomestead` `/v1/grants`
   // -------------------------------------------------------------------------
 
-  async mirrorAccessGrantCreate(grantId: string, body: AccessGrantRecord): Promise<void> {
-    const mapped = this.toNativeGrantInput(body);
-    if (!mapped) return;
+  /**
+   * Reconcile all `access-grants` records into native `myhomestead` `/v1/grants`.
+   * Stateless and restart-safe: creates missing native grants and deletes stale
+   * ones whose backing `access-grant` was updated or removed (via SPA, CLI, or MCP).
+   */
+  async reconcileNativeGrants(): Promise<void> {
+    if (this.reconcileInFlight) {
+      await this.reconcileInFlight;
+    }
+    const run = this.doReconcileNativeGrants();
+    this.reconcileInFlight = run;
     try {
-      const created = await this.backend.json<{ id: string }>('/v1/grants', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(mapped),
-      });
-      this.mirroredGrants.set(grantId, created.id);
-    } catch {
-      // Best-effort mirror for grants whose target is app-level or token-level.
+      await run;
+    } finally {
+      if (this.reconcileInFlight === run) {
+        this.reconcileInFlight = null;
+      }
     }
   }
 
-  async mirrorAccessGrantDelete(grantId: string): Promise<void> {
-    const nativeId = this.mirroredGrants.get(grantId);
-    if (!nativeId) return;
-    this.mirroredGrants.delete(grantId);
-    await this.backend.rawFetch(`/v1/grants/${encodeURIComponent(nativeId)}`, {
-      method: 'DELETE',
-    });
+  private async doReconcileNativeGrants(): Promise<void> {
+    interface NativeGrantRow {
+      id: string;
+      subject: string;
+      resource: string;
+      verbs?: string[];
+      effect?: string;
+      condition?: string;
+    }
+
+    const [accessGrantsRes, nativeGrantsRes] = await Promise.all([
+      this.backend
+        .json<{ results?: Array<Record<string, unknown>> }>('/v1/access-grants?max_page_size=200')
+        .catch(() => null),
+      this.backend
+        .json<{ results?: NativeGrantRow[] }>('/v1/grants?max_page_size=200')
+        .catch(() => null),
+    ]);
+    if (!accessGrantsRes || !nativeGrantsRes) return;
+
+    const grantKey = (g: {
+      subject: string;
+      resource: string;
+      verbs: string[];
+      effect: string;
+      condition?: string;
+    }): string =>
+      JSON.stringify([
+        g.subject,
+        g.resource,
+        [...g.verbs].sort(),
+        g.effect || 'allow',
+        g.condition ?? '',
+      ]);
+
+    const desired = new Map<string, NonNullable<ReturnType<AdapterPermissions['toNativeGrantInput']>>>();
+    for (const raw of accessGrantsRes.results ?? []) {
+      if (raw.delete_time) continue;
+      const mapped = this.toNativeGrantInput(raw as unknown as AccessGrantRecord);
+      if (!mapped) continue;
+      desired.set(grantKey(mapped), mapped);
+    }
+
+    const existing = new Map<string, string[]>();
+    for (const row of nativeGrantsRes.results ?? []) {
+      const key = grantKey({
+        subject: row.subject,
+        resource: row.resource,
+        verbs: row.verbs ?? [],
+        effect: row.effect ?? 'allow',
+        condition: row.condition,
+      });
+      const list = existing.get(key) ?? [];
+      list.push(row.id);
+      existing.set(key, list);
+    }
+
+    // Delete stale or duplicate native grants.
+    for (const [key, ids] of existing) {
+      const toDelete = desired.has(key) ? ids.slice(1) : ids;
+      for (const id of toDelete) {
+        await this.backend
+          .rawFetch(`/v1/grants/${encodeURIComponent(id)}`, { method: 'DELETE' })
+          .catch(() => {});
+      }
+    }
+
+    // Create missing native grants.
+    for (const [key, spec] of desired) {
+      if (existing.has(key)) continue;
+      await this.backend
+        .rawFetch('/v1/grants', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(spec),
+        })
+        .catch(() => {});
+    }
   }
 
   private toNativeGrantInput(
@@ -425,12 +522,19 @@ export class AdapterPermissions {
   // and model-tool access resolution
   // -------------------------------------------------------------------------
 
-  async permissionContextForUser(userId: string): Promise<PermissionContextResponse> {
+  async permissionContextForUser(
+    userId: string,
+    knownGroups?: string[],
+  ): Promise<PermissionContextResponse> {
     const cleanUserId = bareId(userId);
     const userPath = `users/${cleanUserId}`;
-    const [rolesMap, groupsRes, rolesListRes, grantsListRes] = await Promise.all([
+    const [rolesMap, groupIds, rolesListRes, grantsListRes] = await Promise.all([
       this.loadGroupRoles(),
-      this.backend.json<{ results?: BackendGroup[] }>('/v1/groups').catch(() => ({ results: [] })),
+      knownGroups !== undefined
+        ? Promise.resolve(
+            knownGroups.map(bareId).filter((gid) => gid !== HOUSEHOLD_GROUP_ID),
+          )
+        : this.listUserGroupIds(userPath),
       this.backend
         .json<{ results?: Array<Record<string, unknown>> }>('/v1/roles?max_page_size=200')
         .catch(() => ({ results: [] })),
@@ -438,15 +542,6 @@ export class AdapterPermissions {
         .json<{ results?: Array<Record<string, unknown>> }>('/v1/access-grants?max_page_size=200')
         .catch(() => ({ results: [] })),
     ]);
-
-    const groupIds: string[] = [];
-    for (const g of groupsRes.results ?? []) {
-      if (g.id === HOUSEHOLD_GROUP_ID) continue;
-      const members = await this.listBackendGroupMembers(g.id);
-      if (members.some((m) => m.member === userPath)) {
-        groupIds.push(g.id);
-      }
-    }
 
     const rolesById = new Map<string, RoleRecord>();
     for (const raw of rolesListRes.results ?? []) {
@@ -466,29 +561,42 @@ export class AdapterPermissions {
 
     const groupSet = new Set(groupIds);
     const grants: PermissionContextGrant[] = [];
+    const pushGrant = (
+      subject: PermissionContextGrant['subject'],
+      spec: {
+        capability: 'read' | 'write' | 'manage';
+        effect?: 'allow' | 'deny';
+        target_scope: string;
+        target_app?: string;
+        resource_type?: string;
+        resource_id?: string;
+        filter?: string;
+      },
+    ): void => {
+      grants.push({
+        subject,
+        capability: spec.capability,
+        effect: spec.effect === 'deny' ? 'deny' : 'allow',
+        target: {
+          scope: spec.target_scope,
+          app: spec.target_app,
+          resource_type: spec.resource_type,
+          resource_id: spec.resource_id,
+          filter: spec.filter,
+        },
+      });
+    };
 
     // Expand role grants conferred by each group the user belongs to.
     for (const gid of groupIds) {
       const roleId = rolesMap[gid];
       if (!roleId) continue;
-      const role = rolesById.get(roleId);
-      for (const rg of role?.grants ?? []) {
-        grants.push({
-          subject: { type: 'group', id: gid },
-          capability: rg.capability,
-          effect: rg.effect === 'deny' ? 'deny' : 'allow',
-          target: {
-            scope: rg.target_scope,
-            app: rg.target_app,
-            resource_type: rg.resource_type,
-            resource_id: rg.resource_id,
-            filter: rg.filter,
-          },
-        });
+      for (const rg of rolesById.get(roleId)?.grants ?? []) {
+        pushGrant({ type: 'group', id: gid }, rg);
       }
     }
 
-    // Add direct & group & everyone grants from `access-grants`.
+    // Add direct, group, and everyone grants from `access-grants`.
     for (const raw of grantsListRes.results ?? []) {
       const g = raw as unknown as AccessGrantRecord;
       const applies =
@@ -497,37 +605,17 @@ export class AdapterPermissions {
         (g.subject_type === 'group' && groupSet.has(bareId(g.subject_id ?? '')));
       if (!applies) continue;
 
+      const subject = {
+        type: g.subject_type,
+        id: g.subject_id ? bareId(g.subject_id) : undefined,
+      };
       if (g.role) {
-        const role = rolesById.get(bareId(g.role));
-        for (const rg of role?.grants ?? []) {
-          grants.push({
-            subject: { type: g.subject_type, id: g.subject_id ? bareId(g.subject_id) : undefined },
-            capability: rg.capability,
-            effect: rg.effect === 'deny' ? 'deny' : 'allow',
-            target: {
-              scope: rg.target_scope,
-              app: rg.target_app,
-              resource_type: rg.resource_type,
-              resource_id: rg.resource_id,
-              filter: rg.filter,
-            },
-          });
+        for (const rg of rolesById.get(bareId(g.role))?.grants ?? []) {
+          pushGrant(subject, rg);
         }
         continue;
       }
-
-      grants.push({
-        subject: { type: g.subject_type, id: g.subject_id ? bareId(g.subject_id) : undefined },
-        capability: g.capability,
-        effect: g.effect === 'deny' ? 'deny' : 'allow',
-        target: {
-          scope: g.target_scope,
-          app: g.target_app,
-          resource_type: g.resource_type,
-          resource_id: g.resource_id,
-          filter: g.filter,
-        },
-      });
+      pushGrant(subject, g);
     }
 
     return {
@@ -565,7 +653,10 @@ export class AdapterPermissions {
       (me.groups ?? []).includes(`groups/${ADMINS_GROUP_ID}`);
 
     const userId = bareId(effectivePrincipal);
-    const ctx = isAdmin ? null : await this.permissionContextForUser(userId);
+    // Reuse `me.groups` directly from `/v1/auth/me` to avoid N+1 group lookups.
+    const knownGroups =
+      typeof me.acting_for === 'string' && me.acting_for ? undefined : (me.groups ?? []);
+    const ctx = isAdmin ? null : await this.permissionContextForUser(userId, knownGroups);
     const tokenScopes = Array.isArray(me.scopes) && me.scopes.length > 0 ? me.scopes : null;
 
     const scopeAllows = (backendColl: string, level: 'read' | 'write'): boolean => {

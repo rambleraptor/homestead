@@ -4,21 +4,25 @@
  */
 
 import { Hono } from 'hono';
-import { authenticate, type AuthResult } from '@rambleraptor/homestead-core/server/aepbase';
 import type { AdapterPermissions } from '../adapter/permissions';
 
-export type AuthFn = (request: Request) => Promise<AuthResult | null>;
+export interface PermissionsAuthResult {
+  user: { id: string; type: 'superuser' | 'regular' };
+  groups?: string[];
+}
+
+export type AuthFn = (request: Request) => Promise<PermissionsAuthResult | null>;
 
 export function makePermissionsRoute(
   permissions: Pick<AdapterPermissions, 'permissionContextForUser'>,
-  authFn: AuthFn = authenticate,
+  authFn: AuthFn,
 ): Hono {
   const app = new Hono();
 
   app.get('/me', async (c) => {
     const auth = await authFn(c.req.raw);
     if (!auth) return c.json({ error: 'authentication required' }, 401);
-    return c.json(await permissions.permissionContextForUser(auth.user.id));
+    return c.json(await permissions.permissionContextForUser(auth.user.id, auth.groups));
   });
 
   app.get('/user/:id', async (c) => {

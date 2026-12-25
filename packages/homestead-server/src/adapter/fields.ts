@@ -125,20 +125,16 @@ export function unwrapSecretValue(
   return plain;
 }
 
-/** Validate JSON-schema assertion keywords on a single value. */
+/**
+ * Validate JSON-Schema constraints that `myhomestead/homestead` does not yet
+ * enforce natively (`integer` whole-number check, string length/regex, numeric
+ * bounds/step, array length/uniqueness). Basic scalar, array, and `enum` type
+ * checks are enforced natively by `myhomestead`.
+ */
 export function validateFieldValue(name: string, field: FieldDef, value: unknown): void {
   if (value === undefined || value === null) return;
 
-  if (field.type === 'string') {
-    if (typeof value !== 'string') {
-      throw new AdapterValidationError(400, `field "${name}" must be a string`);
-    }
-    if (field.enum && value !== '' && !field.enum.includes(value)) {
-      throw new AdapterValidationError(
-        400,
-        `field "${name}" must be one of: ${field.enum.join(', ')}`,
-      );
-    }
+  if (field.type === 'string' && typeof value === 'string') {
     const len = [...value].length;
     if (field.minLength !== undefined && len < field.minLength) {
       throw new AdapterValidationError(
@@ -161,9 +157,9 @@ export function validateFieldValue(name: string, field: FieldDef, value: unknown
         );
       }
     }
-  } else if (field.type === 'number' || field.type === 'integer') {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-      throw new AdapterValidationError(400, `field "${name}" must be a number`);
+  } else if ((field.type === 'number' || field.type === 'integer') && typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new AdapterValidationError(400, `field "${name}" must be a finite number`);
     }
     if (field.type === 'integer' && !Number.isInteger(value)) {
       throw new AdapterValidationError(400, `field "${name}" must be an integer`);
@@ -195,10 +191,7 @@ export function validateFieldValue(name: string, field: FieldDef, value: unknown
         );
       }
     }
-  } else if (field.type === 'array') {
-    if (!Array.isArray(value)) {
-      throw new AdapterValidationError(400, `field "${name}" must be an array`);
-    }
+  } else if (field.type === 'array' && Array.isArray(value)) {
     if (field.minItems !== undefined && value.length < field.minItems) {
       throw new AdapterValidationError(
         400,
@@ -567,7 +560,14 @@ export async function prepareWritePayload(
       continue;
     }
 
-    // Validate constraints on non-null values.
+    // Normalize empty string `""` → `null` on optional enum fields so
+    // `myhomestead`'s native `kind: 'enum'` validation accepts cleared values.
+    if (field.type === 'string' && field.enum?.length && value === '' && !field.enum.includes('')) {
+      out[backendKey] = null;
+      continue;
+    }
+
+    // Validate constraints not yet enforced natively by `myhomestead`.
     if (value !== undefined && value !== null) {
       validateFieldValue(name, field, value);
     }
