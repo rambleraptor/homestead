@@ -118,7 +118,7 @@ export class MyHomesteadAdapter {
   private readonly inFlightWrites = new Set<Promise<unknown>>();
   private readonly recentWrites = new Map<
     string,
-    { actor?: string; actorName?: string; origin?: string; at: number }
+    { actor?: string; origin?: string; at: number }
   >();
 
   constructor(deps: AepAdapterDeps) {
@@ -130,11 +130,10 @@ export class MyHomesteadAdapter {
   recordRecentWrite(
     publicPath: string,
     actor?: string,
-    actorName?: string,
     origin?: string,
   ): void {
     const now = Date.now();
-    this.recentWrites.set(publicPath, { actor, actorName, origin, at: now });
+    this.recentWrites.set(publicPath, { actor, origin, at: now });
     if (this.recentWrites.size > 500) {
       for (const [k, v] of this.recentWrites) {
         if (now - v.at > 30_000) this.recentWrites.delete(k);
@@ -144,14 +143,14 @@ export class MyHomesteadAdapter {
 
   lookupRecentWrite(
     publicPath: string,
-  ): { actor?: string; actorName?: string; origin?: string } | undefined {
+  ): { actor?: string; origin?: string } | undefined {
     const entry = this.recentWrites.get(publicPath);
     if (!entry) return undefined;
     if (Date.now() - entry.at > 30_000) {
       this.recentWrites.delete(publicPath);
       return undefined;
     }
-    return { actor: entry.actor, actorName: entry.actorName, origin: entry.origin };
+    return { actor: entry.actor, origin: entry.origin };
   }
 
   /** Authenticate a bearer token against `myhomestead` `/v1/auth/me`. */
@@ -1110,7 +1109,7 @@ export class MyHomesteadAdapter {
         readAppFlag: (app, key) => this.readAppFlag(app, key),
       });
 
-      this.recordRecentWrite(publicPath, caller.user.id, caller.user.display_name, originHeader);
+      this.recordRecentWrite(publicPath, caller.user.id, originHeader);
       let res = await this.backend.rawFetch(
         `/v1/${resolved.backendPath}?id=${encodeURIComponent(chosenId)}`,
         {
@@ -1167,10 +1166,7 @@ export class MyHomesteadAdapter {
       }
 
       if (reg.def.singular === 'access-grant') {
-        await this.permissions.mirrorAccessGrantCreate(
-          chosenId,
-          createdRaw as never,
-        );
+        await this.permissions.reconcileNativeGrants();
       }
 
       const transformed = transformReadRecord(reg, createdRaw);
@@ -1232,12 +1228,7 @@ export class MyHomesteadAdapter {
         isSystemWrite: isSystemWrite(),
       });
 
-      this.recordRecentWrite(
-        resolved.publicPath,
-        caller.user.id,
-        caller.user.display_name,
-        originHeader,
-      );
+      this.recordRecentWrite(resolved.publicPath, caller.user.id, originHeader);
       const res = await this.backend.rawFetch(`/v1/${resolved.backendPath}`, {
         method: 'PATCH',
         token,
@@ -1257,6 +1248,10 @@ export class MyHomesteadAdapter {
         }
       }
 
+      if (reg.def.singular === 'access-grant') {
+        await this.permissions.reconcileNativeGrants();
+      }
+
       const transformed = transformReadRecord(reg, updatedRaw);
       return Response.json(transformed);
     }
@@ -1273,12 +1268,7 @@ export class MyHomesteadAdapter {
         resolved.publicPath,
       );
 
-      this.recordRecentWrite(
-        resolved.publicPath,
-        caller?.user.id,
-        caller?.user.display_name,
-        originHeader,
-      );
+      this.recordRecentWrite(resolved.publicPath, caller?.user.id, originHeader);
       const res = await this.backend.rawFetch(`/v1/${resolved.backendPath}?force=true`, {
         method: 'DELETE',
         token,
@@ -1287,7 +1277,7 @@ export class MyHomesteadAdapter {
 
       this.permissions.evictSecretsForPath(resolved.publicPath);
       if (reg.def.singular === 'access-grant') {
-        await this.permissions.mirrorAccessGrantDelete(recordId);
+        await this.permissions.reconcileNativeGrants();
       }
       // Run idempotent `set-null`/`cascade` cleanup inline for immediate
       // read-after-write consistency; the `homestead-layer` Pull Worker's

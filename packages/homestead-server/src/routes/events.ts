@@ -13,7 +13,6 @@ import { mapBackendPathToPublic, type AdapterRegistry } from '../adapter/registr
 import type { MyHomesteadBackend } from '../backend/process';
 
 export const EVENT_STREAM_VERSION = 1;
-export const HEARTBEAT_MS = 25_000;
 const MAX_RESOURCE_FILTERS = 100;
 const MAX_SSE_GLOBAL = 200;
 
@@ -61,7 +60,6 @@ export interface ChangeFeedTracker {
 
 export interface RecentWriteMeta {
   actor?: string;
-  actorName?: string;
   origin?: string;
 }
 
@@ -69,6 +67,7 @@ export function makeEventsRoute(
   backend: MyHomesteadBackend,
   registry: AdapterRegistry,
   lookupWriteMeta?: (publicPath: string) => RecentWriteMeta | undefined,
+  lookupUserName?: (actor: string) => string | undefined,
 ): { app: Hono; tracker: ChangeFeedTracker } {
   const app = new Hono();
   const active = new Set<AbortController>();
@@ -183,6 +182,7 @@ export function makeEventsRoute(
                 resources,
                 Boolean(lastEventId),
                 lookupWriteMeta,
+                lookupUserName,
               );
               if (translated) write(translated);
             }
@@ -225,6 +225,7 @@ function translateUpstreamFrame(
   resourceFilterSet: Set<string> | null,
   hadLastEventId: boolean,
   lookupWriteMeta?: (publicPath: string) => RecentWriteMeta | undefined,
+  lookupUserName?: (actor: string) => string | undefined,
 ): string | null {
   let eventName = '';
   let eventId = '';
@@ -298,13 +299,19 @@ function translateUpstreamFrame(
         : 'resource.updated';
 
   const meta = lookupWriteMeta?.(publicPath);
-  const rawActor = meta?.actor ?? payload.actor;
+  const recordCreator =
+    typeof payload.record?.created_by === 'string' &&
+    payload.record.created_by.startsWith('users/')
+      ? payload.record.created_by
+      : undefined;
+  const rawActor = meta?.actor ?? payload.actor ?? (isCreate ? recordCreator : undefined);
   const actor =
     typeof rawActor === 'string' && rawActor
       ? rawActor.includes('/')
         ? rawActor
         : `users/${rawActor}`
       : undefined;
+  const actorName = actor ? lookupUserName?.(actor) : undefined;
 
   return frameEvent({
     id: cursorId,
@@ -314,7 +321,7 @@ function translateUpstreamFrame(
       path: publicPath,
       id: resolved.recordId ?? String(record?.id ?? ''),
       ...(actor ? { actor } : {}),
-      ...(meta?.actorName ? { actor_name: meta.actorName } : {}),
+      ...(actorName ? { actor_name: actorName } : {}),
       ...(meta?.origin ? { origin: meta.origin } : {}),
       update_time: String(record?.update_time ?? payload.time ?? new Date().toISOString()),
       ...(record ? { record } : {}),

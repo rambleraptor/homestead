@@ -11,6 +11,7 @@
  *  2. Inbound pull-sync connection triggers (`SyncPull.connections`)
  *  3. AI file-field text extraction (`<field>_text`) + `content_hash` stamping
  *  4. Cross-collection `reference.onDelete` (`set-null` / `cascade`) cleanup
+ *  5. Declarative `access-grants` → native `/v1/grants` reconciliation
  */
 
 import type { RegisteredResourceSync } from '@rambleraptor/homestead-core/apps/registry';
@@ -117,6 +118,12 @@ type HookRoute =
       event: 'delete';
       expectedCollection: string;
       reg: RegisteredResource;
+    }
+  | {
+      kind: 'grants-reconcile';
+      hookId: string;
+      event: SyncEvent;
+      expectedCollection: string;
     };
 
 function sanitizeHookId(raw: string): string {
@@ -153,6 +160,7 @@ export function createSyncWorker(
   operations: OperationStore,
   lookupWriteMeta?: (publicPath: string) => RecentWriteMeta | undefined,
   onPullConnectionChange?: (input: SyncDispatchInput) => void,
+  onAccessGrantChange?: () => Promise<void>,
 ): SyncDispatcher {
   const routes: HookRoute[] = [];
   const byHookId = new Map<string, HookRoute>();
@@ -238,6 +246,21 @@ export function createSyncWorker(
     });
   }
 
+  // 5. Durable `access-grants` → native `/v1/grants` reconciliation hooks
+  if (onAccessGrantChange) {
+    const grantCollection = collectionForSingular('access-grant');
+    if (grantCollection) {
+      for (const ev of ['create', 'update', 'delete'] as const) {
+        registerRoute({
+          kind: 'grants-reconcile',
+          hookId: sanitizeHookId(`grants-reconcile-${ev}`),
+          event: ev,
+          expectedCollection: grantCollection,
+        });
+      }
+    }
+  }
+
   let stopped = false;
   let abortController: AbortController | null = null;
   let workerToken: string | null = null;
@@ -253,7 +276,9 @@ export function createSyncWorker(
           ? `Pull trigger: ${route.sync.title ?? route.sync.id}`
           : route.kind === 'file-index'
             ? `File index: ${route.reg.def.singular}`
-            : `onDelete cleanup: ${route.reg.def.singular}`;
+            : route.kind === 'grants-reconcile'
+              ? `Reconcile grants (${route.event})`
+              : `onDelete cleanup: ${route.reg.def.singular}`;
     return backend.rawFetch('/v1/hooks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -482,6 +507,18 @@ export function createSyncWorker(
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         syncLog.error('file-index hook failed', { hook: route.hookId, err });
+        await failInvocation(inv, token, detail);
+      }
+      return;
+    }
+
+    if (route.kind === 'grants-reconcile') {
+      try {
+        await onAccessGrantChange?.();
+        await completeOk(inv, token, { reconciled: true });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        syncLog.error('grants-reconcile hook failed', { hook: route.hookId, err });
         await failInvocation(inv, token, detail);
       }
       return;

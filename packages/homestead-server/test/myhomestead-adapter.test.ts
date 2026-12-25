@@ -670,4 +670,144 @@ describe('homestead-server thin layer on myhomestead/homestead', () => {
     }
     expect(cleanedDoc.collections).toEqual([]);
   });
+
+  it('enforces native enums and scalar types in myhomestead, reconciles grants statelessly, and enriches direct-write SSE', async () => {
+    // 1. Native `kind: 'enum'` synced to myhomestead enforces enum values even on direct /v1 writes.
+    const todoSpec = await app.backend.json<{ fields?: Array<{ name: string; kind: string; values?: string[] }> }>(
+      '/v1/types/todos',
+    );
+    const statusField = todoSpec.fields?.find((f) => f.name === 'status');
+    expect(statusField?.kind).toBe('enum');
+    expect(statusField?.values).toEqual(['pending', 'do_later', 'completed', 'cancelled']);
+
+    const badDirectEnum = await app.backend.rawFetch('/v1/todos', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Bad Status', status: 'bogus_status' }),
+    });
+    expect(badDirectEnum.status).toBe(400);
+
+    // Optional enum cleared with `""` through /api/aep normalizes to `null` and succeeds.
+    const emptyEnumRes = await req('/api/aep/todos', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Empty Status Todo', status: '' }),
+    });
+    expect(emptyEnumRes.status).toBe(201);
+
+    // Wrong scalar type rejected natively by myhomestead.
+    const badScalarRes = await req('/api/aep/todos', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 12345 }),
+    });
+    expect(badScalarRes.status).toBe(400);
+
+    // 2. Stateless `access-grants` <-> `/v1/grants` reconciliation across create, PATCH, and delete.
+    const grantCreateRes = await req('/api/aep/access-grants', {
+      method: 'POST',
+      token: adminToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject_type: 'user',
+        subject_id: memberId,
+        target_scope: 'collection',
+        resource_type: 'todo',
+        capability: 'read',
+        effect: 'allow',
+      }),
+    });
+    expect(grantCreateRes.status).toBe(201);
+    const createdGrant = (await grantCreateRes.json()) as { id: string };
+
+    const nativeAfterCreate = await app.backend.json<{
+      results?: Array<{ id: string; subject: string; resource: string; verbs?: string[] }>;
+    }>('/v1/grants?max_page_size=200');
+    expect(
+      nativeAfterCreate.results?.some(
+        (g) =>
+          g.subject === `users/${memberId}` &&
+          g.resource === 'todos' &&
+          JSON.stringify(g.verbs) === JSON.stringify(['read']),
+      ),
+    ).toBe(true);
+
+    // PATCH capability read -> write updates native /v1/grants (removes old read-only grant, adds write grant).
+    const grantPatchRes = await req(`/api/aep/access-grants/${createdGrant.id}`, {
+      method: 'PATCH',
+      token: adminToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ capability: 'write' }),
+    });
+    expect(grantPatchRes.status).toBe(200);
+
+    const nativeAfterPatch = await app.backend.json<{
+      results?: Array<{ id: string; subject: string; resource: string; verbs?: string[] }>;
+    }>('/v1/grants?max_page_size=200');
+    const memberTodoGrants = (nativeAfterPatch.results ?? []).filter(
+      (g) => g.subject === `users/${memberId}` && g.resource === 'todos',
+    );
+    expect(memberTodoGrants).toHaveLength(1);
+    expect(memberTodoGrants[0]?.verbs).toContain('update');
+
+    // Delete access-grant and confirm native grant is cleaned up.
+    const grantDelRes = await req(`/api/aep/access-grants/${createdGrant.id}`, {
+      method: 'DELETE',
+      token: adminToken,
+    });
+    expect(grantDelRes.status).toBe(200);
+
+    const nativeAfterDelete = await app.backend.json<{
+      results?: Array<{ subject: string; resource: string }>;
+    }>('/v1/grants?max_page_size=200');
+    expect(
+      (nativeAfterDelete.results ?? []).some(
+        (g) => g.subject === `users/${memberId}` && g.resource === 'todos',
+      ),
+    ).toBe(false);
+
+    // 3. Direct /v1 write (bypassing /api/aep RecentWriteMeta) still enriches SSE actor + actor_name.
+    const abort = new AbortController();
+    const sseRes = await app.fetch(
+      new Request('http://localhost/api/events?resources=person', {
+        headers: { Authorization: `Bearer ${memberToken}` },
+        signal: abort.signal,
+      }),
+    );
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    const readUntil = async (needle: string, timeoutMs = 5000): Promise<string> => {
+      const deadline = Date.now() + timeoutMs;
+      while (!buf.includes(needle) && Date.now() < deadline) {
+        const next = await Promise.race([
+          reader.read(),
+          new Promise<null>((r) => setTimeout(() => r(null), Math.max(50, deadline - Date.now()))),
+        ]);
+        if (!next || next.done) break;
+        buf += decoder.decode(next.value, { stream: true });
+      }
+      return buf;
+    };
+
+    expect(await readUntil('event: stream.ready')).toContain('event: stream.ready');
+    const directCreate = await app.backend.rawFetch('/v1/people', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Direct MCP Person', owner: 'household' }),
+    });
+    expect(directCreate.ok).toBe(true);
+
+    const ssePayload = await readUntil('Direct MCP Person');
+    expect(ssePayload).toContain(`"actor":"users/${memberId}"`);
+    expect(ssePayload).toContain('"actor_name":"Sam"');
+
+    abort.abort();
+    await reader.cancel().catch(() => {});
+  });
 });

@@ -241,6 +241,7 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
     operationStore,
     lookupWriteMeta,
     (ev) => syncPulls.dispatch(ev),
+    () => permissions.reconcileNativeGrants(),
   );
   const { setPullTrigger } = await import('@rambleraptor/homestead-core/server/sync-pulls');
   setPullTrigger(syncPulls.trigger);
@@ -289,7 +290,12 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
     return backend.rawFetch(targetPath, { ...init, token: '' });
   };
 
-  const events = makeEventsRoute(backend, adapterRegistry, lookupWriteMeta);
+  const events = makeEventsRoute(
+    backend,
+    adapterRegistry,
+    lookupWriteMeta,
+    (actor) => permissions.displayNameForUser(actor),
+  );
 
   const publicApp = new Hono();
   publicApp.use('*', async (c, next) => {
@@ -312,7 +318,16 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
   publicApp.route('/api/setup', makeSetupRoute(backend, permissions));
   publicApp.route('/api/auth', makeAuthRoutes(backend, adapter));
   publicApp.route('/api/notifications', notificationsRoute);
-  publicApp.route('/api/permissions', makePermissionsRoute(permissions));
+  const authenticateRequest = async (req: Request) => {
+    const authHeader = req.headers.get('authorization') ?? '';
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    const token = match ? match[1]!.trim() : '';
+    if (!token) return null;
+    const caller = await adapter.authenticateToken(token);
+    if (!caller) return null;
+    return { user: caller.user, groups: caller.groups };
+  };
+  publicApp.route('/api/permissions', makePermissionsRoute(permissions, authenticateRequest));
   const appLookup = (() => {
     const singularsByApp = new Map<string, string[]>();
     const collectApp = (a: {
