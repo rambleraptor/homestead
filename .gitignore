@@ -72,3 +72,6 @@ homestead-backup-*.tar.gz.enc
 /pocketbase/
 aepbase/terraform/terraform.tfstate
 aepbase/terraform/terraform.tfstate.backup
+
+# Local / private auto-discovered apps (<project>/apps/<name>/app.homestead.ts)
+/apps/

@@ -21,6 +21,7 @@
  * class from these packages and ships an unstyled SPA. */
 @source "../../homestead-core";
 @source "../../homestead-apps";
+@source "../../../apps";
 /* Streamdown (chat markdown) styles its output with Tailwind classes. */
 @source "../../../node_modules/streamdown/dist/*.js";
 
