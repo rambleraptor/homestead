@@ -254,6 +254,28 @@ export class MyHomesteadAdapter {
         groups: me.groups ?? [`groups/${ADMINS_GROUP_ID}`, `groups/${HOUSEHOLD_GROUP_ID}`],
       };
     }
+    if (effectivePrincipal?.startsWith('apps/')) {
+      const appId = bareId(effectivePrincipal);
+      const groups = me.groups ?? [];
+      const isAdmin =
+        me.is_superuser ||
+        groups.includes(`groups/${ADMINS_GROUP_ID}`);
+      return {
+        user: {
+          id: appId,
+          path: effectivePrincipal,
+          email: '',
+          display_name: appId,
+          type: isAdmin ? 'superuser' : 'regular',
+          create_time: '',
+          update_time: '',
+        },
+        isSuperuser: me.is_superuser,
+        isAdmin,
+        principal: effectivePrincipal,
+        groups,
+      };
+    }
     return null;
   }
 
@@ -1054,7 +1076,7 @@ export class MyHomesteadAdapter {
         const defaultOwner = await this.resolveOwnerForCreate(
           reg,
           {},
-          caller.user.id,
+          caller.principal,
           resolved.backendPath,
         );
         rawBody = await parseMultipartWrite(
@@ -1076,7 +1098,7 @@ export class MyHomesteadAdapter {
       const owner = await this.resolveOwnerForCreate(
         reg,
         rawBody,
-        caller.user.id,
+        caller.principal,
         resolved.backendPath,
       );
       const prepared = await prepareWritePayload({
@@ -1291,23 +1313,24 @@ export class MyHomesteadAdapter {
   private async resolveOwnerForCreate(
     reg: RegisteredResource,
     body: Record<string, unknown>,
-    callerUserId: string,
+    callerRef: string,
     collectionBackendPath?: string,
   ): Promise<string> {
     const ownerOverride = overrideOwnerId();
     if (ownerOverride) return `users/${bareId(ownerOverride)}`;
+    const callerOwner = callerRef.includes('/') ? callerRef : `users/${callerRef}`;
     if (reg.def.parents?.[0] === 'user') {
       const m = collectionBackendPath && /^users\/([^/]+)\//.exec(collectionBackendPath);
       if (m && m[1] && m[1] !== '-') {
         return `users/${decodeURIComponent(m[1])}`;
       }
-      return `users/${callerUserId}`;
+      return callerOwner;
     }
     const access = reg.def.access;
-    if (access?.model === 'private') return `users/${callerUserId}`;
+    if (access?.model === 'private') return callerOwner;
     if (access?.model === 'per-record') {
       const val = body[access.field] ?? reg.def.fields[access.field]?.default;
-      return val === access.sharedValue ? HOUSEHOLD_GROUP_ID : `users/${callerUserId}`;
+      return val === access.sharedValue ? HOUSEHOLD_GROUP_ID : callerOwner;
     }
     // Nested child resources without their own `access` model (e.g. `bookmark-page`
     // under `bookmark`, `message` under `conversation`) inherit their parent's owner.
