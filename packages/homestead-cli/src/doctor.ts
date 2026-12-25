@@ -5,6 +5,7 @@ import { join, resolve, sep } from 'node:path';
 import { loadProject } from './project.ts';
 import { findRuntime, resolveServerModule } from './runtime.ts';
 import { keyPermsAreLocked, resolveKeyLocation } from './key.ts';
+import { findMyHomesteadBinary } from './myhomestead.ts';
 
 type Status = 'ok' | 'warn' | 'fail';
 export interface Check {
@@ -22,6 +23,7 @@ export interface DoctorOptions {
 export async function runDoctor(opts: DoctorOptions): Promise<Check[]> {
   const checks: Check[] = [];
   checks.push(platformCheck());
+  checks.push(backendCheck());
   checks.push(runtimeCheck(opts.projectDir));
   checks.push(await portCheck('app port', opts.frontendPort));
   checks.push(projectCheck(opts.projectDir));
@@ -44,6 +46,22 @@ function platformCheck(): Check {
     name: 'platform',
     status: 'warn',
     detail: `${plat} — only macOS + Linux are validated`,
+  };
+}
+
+function backendCheck(): Check {
+  const externalUrl = process.env.MYHOMESTEAD_URL || process.env.HOMESTEAD_BACKEND_URL;
+  if (externalUrl) {
+    return { name: 'myhomestead', status: 'ok', detail: `external backend (${externalUrl})` };
+  }
+  const bin = findMyHomesteadBinary();
+  if (bin) {
+    return { name: 'myhomestead', status: 'ok', detail: bin };
+  }
+  return {
+    name: 'myhomestead',
+    status: 'fail',
+    detail: 'myhomestead/homestead binary not found — set MYHOMESTEAD_BIN or MYHOMESTEAD_URL',
   };
 }
 

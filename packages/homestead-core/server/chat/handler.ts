@@ -102,9 +102,9 @@ export function buildSystemPrompt(user: AuthedUser, context: PromptContext): str
     '  it is unclear which record the change is for.',
     ...(hasDocSearch
       ? [
-          `- To answer questions about the contents of uploaded files, use the`,
-          `  "${SEARCH_TOOL_NAME}" tool — it searches document text by meaning.`,
-          '  Cite the resource type and record id of any passage you rely on.',
+          `- To search across all household records and uploaded documents by`,
+          `  keyword or meaning, use the "${SEARCH_TOOL_NAME}" tool. Cite the`,
+          '  resource type and record id of any result you rely on.',
         ]
       : []),
     ...outsideServices,
@@ -173,8 +173,7 @@ export function buildChatToolSet(
     });
   }
 
-  // Semantic search over embedded file fields. Auto-registered only when some
-  // resource embeds a file field and embedding is configured; null otherwise.
+  // Unified hybrid FTS5 + semantic search across all household collections.
   const searchTool = makeSearchTool({ defs, token });
   if (searchTool) toolSet[SEARCH_TOOL_NAME] = searchTool;
 

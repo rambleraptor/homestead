@@ -157,6 +157,7 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
   );
   setSystemTokenIssuer(() => mintAdminToken(backend));
 
+  const { mapBackendPathToPublic } = await import('./adapter/registry');
   const { setHybridSearch } = await import(
     '@rambleraptor/homestead-core/server/vectors/store'
   );
@@ -178,19 +179,29 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
       const data = (await res.json()) as {
         results?: Array<{
           collection?: string;
+          path?: string;
           id?: string;
           title?: string;
           snippet?: string;
           score?: number;
         }>;
       };
-      return (data.results ?? []).map((hit) => ({
-        collection: String(hit.collection ?? ''),
-        id: String(hit.id ?? ''),
-        title: typeof hit.title === 'string' ? hit.title : undefined,
-        snippet: String(hit.snippet ?? ''),
-        score: typeof hit.score === 'number' ? hit.score : 0,
-      }));
+      return (data.results ?? []).map((hit) => {
+        const rawColl = String(hit.collection ?? '');
+        const reg = adapterRegistry.getByBackendKey(rawColl);
+        const publicPath =
+          typeof hit.path === 'string' && hit.path
+            ? mapBackendPathToPublic(hit.path)
+            : undefined;
+        return {
+          collection: reg ? reg.def.plural : rawColl,
+          ...(publicPath ? { path: publicPath } : {}),
+          id: String(hit.id ?? ''),
+          title: typeof hit.title === 'string' ? hit.title : undefined,
+          snippet: String(hit.snippet ?? ''),
+          score: typeof hit.score === 'number' ? hit.score : 0,
+        };
+      });
     },
   });
 
@@ -311,7 +322,37 @@ export async function createApp(opts: AppOptions): Promise<HomesteadApp> {
   publicApp.route('/api/auth', makeAuthRoutes(backend, adapter));
   publicApp.route('/api/notifications', notificationsRoute);
   publicApp.route('/api/permissions', makePermissionsRoute(permissions));
-  publicApp.route('/api/tokens', makeTokensRoute(backend, adapterRegistry));
+  const appLookup = (() => {
+    const singularsByApp = new Map<string, string[]>();
+    const collectApp = (a: {
+      id: string;
+      resources?: unknown;
+      children?: Array<{ id: string; resources?: unknown; children?: unknown[] }>;
+    }): string[] => {
+      const raw = typeof a.resources === 'function' ? a.resources() : (a.resources ?? []);
+      const own = Array.isArray(raw)
+        ? raw
+            .map((d: { singular?: unknown }) => (typeof d?.singular === 'string' ? d.singular : ''))
+            .filter(Boolean)
+        : [];
+      const childSingulars: string[] = [];
+      for (const child of a.children ?? []) {
+        childSingulars.push(...collectApp(child as typeof a));
+      }
+      const all = [...new Set([...own, ...childSingulars])];
+      singularsByApp.set(a.id, all);
+      return all;
+    };
+    for (const a of registryMod.getAllApps()) {
+      collectApp(a);
+    }
+    return {
+      hasApp: (id: string) => singularsByApp.has(id),
+      resourceSingularsForApp: (id: string) => singularsByApp.get(id) ?? [],
+    };
+  })();
+
+  publicApp.route('/api/tokens', makeTokensRoute(backend, adapterRegistry, appLookup));
   publicApp.route('/api/security', makeSecurityRoute());
   publicApp.route('/api/household', makeHouseholdRoute());
   publicApp.route('/api/credential-slots', makeCredentialSlotsRoute());
